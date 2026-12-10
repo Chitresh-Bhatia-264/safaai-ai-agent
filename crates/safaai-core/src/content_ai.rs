@@ -324,8 +324,8 @@ fn extract_pdf_literal_strings(bytes: &[u8], out: &mut String) {
             if i > start && !literal.is_empty() {
                 // Handle UTF-16BE PDF strings (`\xFE\xFF...`) as well as ASCII/Latin1
                 if literal.starts_with(&[0xFE, 0xFF]) && literal.len() >= 4 {
-                    for chunk in literal[2..].chunks_exact(2) {
-                        let code = u16::from_be_bytes([chunk[0], chunk[1]]);
+                    for &[hi, lo] in literal[2..].as_chunks::<2>().0 {
+                        let code = u16::from_be_bytes([hi, lo]);
                         if let Some(ch) = char::from_u32(code as u32) {
                             out.push(ch);
                         }

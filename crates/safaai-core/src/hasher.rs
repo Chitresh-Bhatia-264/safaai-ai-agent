@@ -246,16 +246,12 @@ pub fn looks_like_copy_name(stem: &str) -> bool {
     }
 
     // Browser duplicate suffix pattern: `filename (1)`, `filename (23)`
-    if let Some(without_close) = lower.strip_suffix(')') {
-        if let Some((before_paren, inside)) = without_close.rsplit_once('(') {
-            if !before_paren.is_empty()
+    lower
+        .strip_suffix(')')
+        .and_then(|without_close| without_close.rsplit_once('('))
+        .is_some_and(|(before_paren, inside)| {
+            !before_paren.is_empty()
                 && !inside.is_empty()
                 && inside.chars().all(|c| c.is_ascii_digit())
-            {
-                return true;
-            }
-        }
-    }
-
-    false
+        })
 }

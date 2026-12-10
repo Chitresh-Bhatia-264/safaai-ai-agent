@@ -96,7 +96,7 @@ pub fn is_protected_system_root(abs_path: &Path) -> bool {
     }
 
     // Windows critical system trees (e.g., C:/Windows, C:/Program Files)
-    if let Some((_, after_drive)) = trimmed.split_once(':') {
+    trimmed.split_once(':').is_some_and(|(_, after_drive)| {
         let win_forbidden = [
             "",
             "/windows",
@@ -105,12 +105,8 @@ pub fn is_protected_system_root(abs_path: &Path) -> bool {
             "/programdata",
             "/users",
         ];
-        if win_forbidden.contains(&after_drive) {
-            return true;
-        }
-    }
-
-    false
+        win_forbidden.contains(&after_drive)
+    })
 }
 
 #[cfg(windows)]
@@ -125,18 +121,17 @@ fn paths_equal_ci(a: &Path, b: &Path) -> bool {
 }
 
 pub fn is_reparse_or_symlink(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// Detects OneDrive / iCloud / cloud-synced unhydrated placeholder files so scanning
@@ -182,13 +177,9 @@ pub fn is_transient_or_system_file(file_name: &str) -> bool {
         return true;
     }
 
-    if let Some((_, ext)) = lower.rsplit_once('.') {
-        if TRANSIENT_EXTENSIONS.contains(&ext) {
-            return true;
-        }
-    }
-
-    false
+    lower
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| TRANSIENT_EXTENSIONS.contains(&ext))
 }
 
 /// Checks if a subdirectory is protected (quarantine, git repo, software project, macOS `.app`, or portable Windows app).
@@ -223,11 +214,7 @@ pub fn is_protected_subdirectory(dir: &Path) -> bool {
     }
 
     // Portable Windows app heuristic: directory directly containing both `.exe` and `.dll`
-    if looks_like_portable_app_dir(dir) {
-        return true;
-    }
-
-    false
+    looks_like_portable_app_dir(dir)
 }
 
 fn looks_like_portable_app_dir(dir: &Path) -> bool {
@@ -287,11 +274,15 @@ pub fn disambiguate_destination(desired: &Path, reserved_lower: &mut HashSet<Str
 }
 
 fn path_or_ci_sibling_exists(candidate: &Path) -> bool {
-    if candidate.exists() {
-        return true;
+    #[cfg(windows)]
+    {
+        candidate.exists()
     }
     #[cfg(not(windows))]
     {
+        if candidate.exists() {
+            return true;
+        }
         let Some(parent) = candidate.parent() else {
             return false;
         };
@@ -309,8 +300,8 @@ fn path_or_ci_sibling_exists(candidate: &Path) -> bool {
                 }
             }
         }
+        false
     }
-    false
 }
 
 pub fn path_key(path: &Path) -> String {
