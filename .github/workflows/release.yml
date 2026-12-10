@@ -1,0 +1,110 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.3.0)"
+        required: false
+        default: "v0.3.0"
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_label: windows-x86_64
+            archive_name: safaai-windows-x86_64.zip
+          - os: ubuntu-latest
+            target_label: linux-x86_64
+            archive_name: safaai-linux-x86_64.tar.gz
+          - os: macos-latest
+            target_label: macos-arm64
+            archive_name: safaai-macos-arm64.tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build optimized release binary
+        run: cargo build --release --locked -p safaai-cli
+
+      - name: Package release assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/safaai.exe dist/safaai.exe
+          Compress-Archive -Path target/release/safaai.exe, README.md, LICENSE -DestinationPath "dist/${{ matrix.archive_name }}" -Force
+
+      - name: Package release assets (Linux & macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          cp target/release/safaai README.md LICENSE stage/
+          chmod +x stage/safaai
+          tar -C stage -czf "dist/${{ matrix.archive_name }}" safaai README.md LICENSE
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.target_label }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release & upload safaai.exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.3.0' }}
+          name: "Safaai ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.3.0' }}"
+          generate_release_notes: true
+          body: |
+            ### 1-Click Download (No Rust Required)
+            - **Windows (x64)**: Download **`safaai.exe`** directly below (or `safaai-windows-x86_64.zip`) and run `safaai.exe` in CMD / Windows Terminal.
+              - *Note: As an open-source unsigned binary, Windows Defender SmartScreen may show an "Unrecognized app" prompt on first launch — click **More info -> Run anyway** (verify integrity anytime against `SHA256SUMS.txt`).*
+            - **macOS (Apple Silicon)**: `tar -xzf safaai-macos-arm64.tar.gz && ./safaai`
+            - **Linux (x86_64)**: `tar -xzf safaai-linux-x86_64.tar.gz && ./safaai`
+          files: dist/*

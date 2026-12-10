@@ -83,6 +83,16 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 
 ---
 
+## Download Prebuilt Binary (No Rust Required)
+
+Grab **`safaai.exe`** (Windows x64), **`safaai-macos-arm64.tar.gz`**, or **`safaai-linux-x86_64.tar.gz`** directly from [**GitHub Releases**](https://github.com/Chitresh-Bhatia-264/safaai-ai-agent/releases/latest):
+
+1. Download **`safaai.exe`** (checksums in `SHA256SUMS.txt`).
+2. Run `safaai.exe` in Windows CMD / Terminal -> press **`1`** to preview/clean or **`3`** to benchmark any folder.
+   *(Note: Because open-source binaries are not EV code-signed, Windows SmartScreen may show a first-run notice — click **More info -> Run anyway**.)*
+
+---
+
 ## Quickstart (Windows CMD / PowerShell / macOS / Linux)
 
 ### Option 1 — Zero-Argument Interactive CLI Menu (Simplest)
