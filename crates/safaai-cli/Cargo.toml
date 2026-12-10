@@ -1,0 +1,20 @@
+[package]
+name = "safaai-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Beautiful terminal CLI & interactive TUI for Safaai — safe local folder cleaner with BLAKE3 dedupe, smart grouping, and 1-click Undo"
+
+[[bin]]
+name = "safaai"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+console.workspace = true
+crossterm.workspace = true
+indicatif.workspace = true
+ratatui.workspace = true
+safaai-core = { path = "../safaai-core" }
+serde_json.workspace = true

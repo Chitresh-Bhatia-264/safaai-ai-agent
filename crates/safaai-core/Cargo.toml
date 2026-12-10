@@ -1,0 +1,37 @@
+[package]
+name = "safaai-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe-by-design local filesystem scanner, 3-stage blake3 deduplicator, planner, and SQLite WAL undo engine for Safaai"
+
+[features]
+default = []
+bundled-sqlite = ["rusqlite/bundled"]
+
+[dependencies]
+blake3.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+trash.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+zip.workspace = true
+
+# Standard Windows MSVC, Linux, and macOS builds compile SQLite statically out of the box on `git clone`.
+# Windows GNU without a 64-bit C compiler links dynamically against native `System32\winsqlite3.dll`.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[target.'cfg(all(windows, not(target_env = "msvc")))'.dependencies]
+rusqlite = { workspace = true }
+
+[target.'cfg(not(windows))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true

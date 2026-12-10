@@ -1,0 +1,518 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::error::{Result, SafaaiError};
+use crate::models::{JournalRunSummary, JOURNAL_FILE_NAME, QUARANTINE_DIR_NAME};
+use crate::safety::path_key;
+
+#[derive(Debug, Clone)]
+pub struct StoredOperation {
+    pub op_id: i64,
+    pub run_id: String,
+    pub seq: usize,
+    pub action_kind: String,
+    pub source_path: PathBuf,
+    pub dest_path: PathBuf,
+    pub file_size: u64,
+    pub blake3_hash: Option<String>,
+    pub status: String,
+}
+
+pub struct Journal {
+    conn: Connection,
+}
+
+impl Journal {
+    /// Centralized app storage root (`%LOCALAPPDATA%\Safaai` on Windows, `~/.safaai` on Unix)
+    /// so ZERO SQLite `.sqlite3` / `-wal` / `-shm` metadata files ever pollute or inflate the user's folder!
+    pub fn app_data_root() -> PathBuf {
+        if let Ok(custom) = std::env::var("SAFAAI_STATE_DIR") {
+            if !custom.trim().is_empty() {
+                let p = PathBuf::from(custom);
+                if fs::create_dir_all(&p).is_ok() {
+                    return p;
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                if !local_app.trim().is_empty() {
+                    let p = PathBuf::from(local_app).join("Safaai");
+                    if fs::create_dir_all(&p).is_ok() {
+                        return p;
+                    }
+                }
+            }
+        }
+        for key in ["USERPROFILE", "HOME"] {
+            if let Ok(home) = std::env::var(key) {
+                if !home.trim().is_empty() {
+                    let p = PathBuf::from(home).join(".safaai");
+                    if fs::create_dir_all(&p).is_ok() {
+                        return p;
+                    }
+                }
+            }
+        }
+        let fallback = std::env::temp_dir().join("safaai_state");
+        let _ = fs::create_dir_all(&fallback);
+        fallback
+    }
+
+    /// Deterministic per-folder journal path stored OUTSIDE `target_root`.
+    pub fn external_journal_dir(target_root: &Path) -> PathBuf {
+        let key = path_key(target_root);
+        let folder_id = &blake3::hash(key.as_bytes()).to_hex()[..20];
+        Self::app_data_root().join("journals").join(folder_id)
+    }
+
+    pub fn journal_db_path(target_root: &Path) -> PathBuf {
+        Self::external_journal_dir(target_root).join(JOURNAL_FILE_NAME)
+    }
+
+    /// External quarantine directory on the SAME drive when possible (instant `O(1)` `fs::rename`),
+    /// completely outside `target_root` so Windows Explorer `Properties -> Size on disk` on `target_root`
+    /// strictly decreases!
+    pub fn quarantine_root_for(target_root: &Path) -> PathBuf {
+        // If `target_root` is on the same drive as `app_data_root()`, keep quarantine inside `%LOCALAPPDATA%\Safaai\quarantine`
+        let app_root = Self::app_data_root();
+        if same_volume_prefix(target_root, &app_root) {
+            return app_root.join("quarantine");
+        }
+
+        // For secondary drives (e.g. `E:\SomeFolder`), use `E:\.safaai_vault\quarantine`
+        // (still 100% outside `E:\SomeFolder` while remaining on `E:\` for O(1) rename!).
+        if let Some(drive_root) = volume_root(target_root) {
+            let vault = drive_root.join(".safaai_vault").join("quarantine");
+            if fs::create_dir_all(&vault).is_ok() {
+                return vault;
+            }
+        }
+
+        app_root.join("quarantine")
+    }
+
+    /// Cleans up leftover v0.1/v0.2 `<target_root>/.safaai_quarantine` metadata bloat (`journal.sqlite3`,
+    /// `-wal`, `-shm`, `HOW_TO_RESTORE.txt`) if no active quarantined user files remain inside it!
+    pub fn cleanup_legacy_in_folder_bloat(target_root: &Path) {
+        let legacy_q = target_root.join(QUARANTINE_DIR_NAME);
+        if !legacy_q.exists() {
+            return;
+        }
+
+        // Check if `legacy_q/runs` contains any actual quarantined user files/dirs
+        let runs_dir = legacy_q.join("runs");
+        if runs_dir.exists() {
+            if let Ok(run_entries) = fs::read_dir(&runs_dir) {
+                for r in run_entries.flatten() {
+                    let rp = r.path();
+                    if rp.is_dir() {
+                        if fs::read_dir(&rp)
+                            .map(|mut it| it.next().is_some())
+                            .unwrap_or(false)
+                        {
+                            // Active legacy quarantined files still exist; leave intact until undone/purged
+                            return;
+                        } else {
+                            let _ = fs::remove_dir(&rp);
+                        }
+                    }
+                }
+            }
+            let _ = fs::remove_dir(&runs_dir);
+        }
+
+        // Safe to remove legacy SQLite journal / WAL / README bloat from inside `target_root`!
+        for meta_file in [
+            "HOW_TO_RESTORE.txt",
+            "journal.sqlite3",
+            "journal.sqlite3-wal",
+            "journal.sqlite3-shm",
+            "journal.sqlite3-journal",
+        ] {
+            let _ = fs::remove_file(legacy_q.join(meta_file));
+        }
+        let _ = fs::remove_dir(&legacy_q);
+    }
+
+    pub fn open_or_create(target_root: &Path) -> Result<Self> {
+        Self::cleanup_legacy_in_folder_bloat(target_root);
+        let j_dir = Self::external_journal_dir(target_root);
+        fs::create_dir_all(&j_dir)?;
+
+        let db_path = j_dir.join(JOURNAL_FILE_NAME);
+        let conn = Connection::open(db_path)?;
+        let journal = Self { conn };
+        journal.init_schema()?;
+        Ok(journal)
+    }
+
+    pub fn open_existing(target_root: &Path) -> Result<Self> {
+        let ext_db = Self::journal_db_path(target_root);
+        if ext_db.exists() {
+            let conn = Connection::open(ext_db)?;
+            let journal = Self { conn };
+            journal.init_schema()?;
+            return Ok(journal);
+        }
+
+        // Fallback to legacy in-folder journal if an older run hasn't been undone yet
+        let legacy_db = target_root
+            .join(QUARANTINE_DIR_NAME)
+            .join(JOURNAL_FILE_NAME);
+        if legacy_db.exists() {
+            let conn = Connection::open(legacy_db)?;
+            let journal = Self { conn };
+            journal.init_schema()?;
+            return Ok(journal);
+        }
+
+        Err(SafaaiError::JournalNotFound(target_root.to_path_buf()))
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        self.conn.busy_timeout(Duration::from_secs(5))?;
+        self.conn.pragma_update(None, "journal_mode", "WAL")?;
+        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        self.conn.pragma_update(None, "foreign_keys", "ON")?;
+
+        self.conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS runs (
+                run_id TEXT PRIMARY KEY,
+                target_root TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                bytes_cleaned INTEGER NOT NULL DEFAULT 0,
+                files_affected INTEGER NOT NULL DEFAULT 0,
+                quarantine_dir TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS operations (
+                op_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                action_kind TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                dest_path TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                blake3_hash TEXT,
+                status TEXT NOT NULL,
+                error_msg TEXT,
+                applied_at TEXT,
+                undone_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS created_dirs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                dir_path TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ops_run_seq ON operations(run_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_dirs_run ON created_dirs(run_id, id);
+            ",
+        )?;
+
+        Ok(())
+    }
+
+    pub fn insert_run(
+        &self,
+        run_id: &str,
+        target_root: &Path,
+        created_at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+        quarantine_dir: &Path,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO runs (run_id, target_root, created_at, expires_at, status, quarantine_dir)
+             VALUES (?1, ?2, ?3, ?4, 'applying', ?5)",
+            params![
+                run_id,
+                target_root.to_string_lossy().as_ref(),
+                created_at.to_rfc3339(),
+                expires_at.to_rfc3339(),
+                quarantine_dir.to_string_lossy().as_ref(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn finalize_run(
+        &self,
+        run_id: &str,
+        status: &str,
+        bytes_cleaned: u64,
+        files_affected: usize,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs
+             SET status = ?2, bytes_cleaned = ?3, files_affected = ?4
+             WHERE run_id = ?1",
+            params![run_id, status, bytes_cleaned as i64, files_affected as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_run_status(&self, run_id: &str, status: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET status = ?2 WHERE run_id = ?1",
+            params![run_id, status],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_pending_op(
+        &self,
+        run_id: &str,
+        seq: usize,
+        action_kind: &str,
+        source_path: &Path,
+        dest_path: &Path,
+        file_size: u64,
+        blake3_hash: Option<&str>,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO operations
+             (run_id, seq, action_kind, source_path, dest_path, file_size, blake3_hash, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
+            params![
+                run_id,
+                seq as i64,
+                action_kind,
+                source_path.to_string_lossy().as_ref(),
+                dest_path.to_string_lossy().as_ref(),
+                file_size as i64,
+                blake3_hash,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn mark_op_applied(&self, op_id: i64) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE operations SET status = 'applied', applied_at = ?2 WHERE op_id = ?1",
+            params![op_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_op_applied_with_details(
+        &self,
+        op_id: i64,
+        action_kind: &str,
+        dest_path: &Path,
+        blake3_hash: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE operations
+             SET status = 'applied', action_kind = ?2, dest_path = ?3, blake3_hash = ?4, applied_at = ?5
+             WHERE op_id = ?1",
+            params![
+                op_id,
+                action_kind,
+                dest_path.to_string_lossy().as_ref(),
+                blake3_hash,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_op_failed(&self, op_id: i64, err_msg: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE operations SET status = 'failed', error_msg = ?2 WHERE op_id = ?1",
+            params![op_id, err_msg],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_op_undone(&self, op_id: i64) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE operations SET status = 'undone', undone_at = ?2 WHERE op_id = ?1",
+            params![op_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_created_dir(&self, run_id: &str, dir_path: &Path) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO created_dirs (run_id, dir_path) VALUES (?1, ?2)",
+            params![run_id, dir_path.to_string_lossy().as_ref()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_created_dirs_reverse(&self, run_id: &str) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT dir_path FROM created_dirs WHERE run_id = ?1 ORDER BY id DESC")?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            let p: String = row.get(0)?;
+            Ok(PathBuf::from(p))
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_runs(&self) -> Result<Vec<JournalRunSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, target_root, created_at, expires_at, status, bytes_cleaned, files_affected, quarantine_dir
+             FROM runs
+             ORDER BY rowid DESC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let run_id: String = row.get(0)?;
+            let target_root: String = row.get(1)?;
+            let created_s: String = row.get(2)?;
+            let expires_s: String = row.get(3)?;
+            let status: String = row.get(4)?;
+            let bytes_cleaned: i64 = row.get(5)?;
+            let files_affected: i64 = row.get(6)?;
+            let quarantine_dir: String = row.get(7)?;
+
+            let created_at = DateTime::parse_from_rfc3339(&created_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let expires_at = DateTime::parse_from_rfc3339(&expires_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+
+            Ok(JournalRunSummary {
+                run_id,
+                target_root: PathBuf::from(target_root),
+                created_at,
+                expires_at,
+                status,
+                bytes_cleaned: bytes_cleaned.max(0) as u64,
+                files_affected: files_affected.max(0) as usize,
+                quarantine_dir: PathBuf::from(quarantine_dir),
+            })
+        })?;
+
+        let mut runs = Vec::new();
+        for r in rows {
+            runs.push(r?);
+        }
+        Ok(runs)
+    }
+
+    pub fn resolve_run_for_undo(
+        &self,
+        requested_run_id: Option<&str>,
+    ) -> Result<JournalRunSummary> {
+        let runs = self.list_runs()?;
+        if let Some(req_id) = requested_run_id {
+            let found = runs
+                .into_iter()
+                .find(|r| r.run_id == req_id || r.run_id.starts_with(req_id))
+                .ok_or_else(|| SafaaiError::RunNotFound(req_id.to_string()))?;
+
+            if !matches!(
+                found.status.as_str(),
+                "applied" | "applying" | "partially_undone"
+            ) {
+                return Err(SafaaiError::RunNotUndoable(found.run_id, found.status));
+            }
+            return Ok(found);
+        }
+
+        runs.into_iter()
+            .find(|r| {
+                matches!(
+                    r.status.as_str(),
+                    "applied" | "applying" | "partially_undone"
+                )
+            })
+            .ok_or_else(|| SafaaiError::RunNotFound("latest".to_string()))
+    }
+
+    pub fn get_applied_operations_reverse(&self, run_id: &str) -> Result<Vec<StoredOperation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_id, run_id, seq, action_kind, source_path, dest_path, file_size, blake3_hash, status
+             FROM operations
+             WHERE run_id = ?1 AND status = 'applied'
+             ORDER BY seq DESC, op_id DESC",
+        )?;
+
+        let rows = stmt.query_map(params![run_id], |row| {
+            let op_id: i64 = row.get(0)?;
+            let run_id: String = row.get(1)?;
+            let seq: i64 = row.get(2)?;
+            let action_kind: String = row.get(3)?;
+            let source_path: String = row.get(4)?;
+            let dest_path: String = row.get(5)?;
+            let file_size: i64 = row.get(6)?;
+            let blake3_hash: Option<String> = row.get(7)?;
+            let status: String = row.get(8)?;
+
+            Ok(StoredOperation {
+                op_id,
+                run_id,
+                seq: seq.max(0) as usize,
+                action_kind,
+                source_path: PathBuf::from(source_path),
+                dest_path: PathBuf::from(dest_path),
+                file_size: file_size.max(0) as u64,
+                blake3_hash,
+                status,
+            })
+        })?;
+
+        let mut ops = Vec::new();
+        for r in rows {
+            ops.push(r?);
+        }
+        Ok(ops)
+    }
+
+    pub fn count_remaining_applied_ops(&self, run_id: &str) -> Result<usize> {
+        let count: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM operations WHERE run_id = ?1 AND status = 'applied'",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(count.unwrap_or(0).max(0) as usize)
+    }
+}
+
+fn volume_root(p: &Path) -> Option<PathBuf> {
+    let mut comps = p.components();
+    let first = comps.next()?;
+    let second = comps.next();
+    match second {
+        Some(sec) => {
+            let mut out = PathBuf::new();
+            out.push(first);
+            out.push(sec);
+            Some(out)
+        }
+        None => Some(PathBuf::from(first.as_os_str())),
+    }
+}
+
+fn same_volume_prefix(a: &Path, b: &Path) -> bool {
+    match (volume_root(a), volume_root(b)) {
+        (Some(va), Some(vb)) => path_key(&va) == path_key(&vb),
+        _ => false,
+    }
+}
