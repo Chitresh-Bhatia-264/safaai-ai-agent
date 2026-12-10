@@ -1,4 +1,4 @@
-# ◆ Safaai (`safaai` v0.3.0)
+#  Safaai (`safaai` v0.3.0)
 
 > **"Laptop ki safai karne wala local AI agent"** — A 100% local, zero-cloud, safe-by-design **Disk-Space Reclamation & Folder Intelligence Engine** in pure Rust (`CLI Wizard` + full-screen `ratatui` TUI) with transactional **1-Click SQLite WAL Undo**.
 
