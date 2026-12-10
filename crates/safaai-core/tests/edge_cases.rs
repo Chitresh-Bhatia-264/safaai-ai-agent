@@ -355,6 +355,17 @@ fn edge_11_protected_os_and_drive_roots_rejected() {
         assert!(matches!(err_win, SafaaiError::ProtectedSystemRoot(_)));
     }
 
+    #[cfg(unix)]
+    {
+        let err_root = build_cleanup_plan(&ScanConfig::new(Path::new("/"))).unwrap_err();
+        assert!(matches!(err_root, SafaaiError::ProtectedSystemRoot(_)));
+
+        if Path::new("/usr").exists() {
+            let err_usr = build_cleanup_plan(&ScanConfig::new(Path::new("/usr"))).unwrap_err();
+            assert!(matches!(err_usr, SafaaiError::ProtectedSystemRoot(_)));
+        }
+    }
+
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let p = Path::new(&home);
         if p.exists() {

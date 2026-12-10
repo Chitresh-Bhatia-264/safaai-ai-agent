@@ -254,9 +254,11 @@ fn looks_like_portable_app_dir(dir: &Path) -> bool {
 }
 
 /// Picks a collision-free path by appending ` (2)`, ` (3)`, ... before the extension if needed.
+/// Enforces case-insensitive uniqueness across all platforms so organized folders remain safe
+/// when synced across NTFS, APFS, OneDrive, Google Drive, or ext4.
 pub fn disambiguate_destination(desired: &Path, reserved_lower: &mut HashSet<String>) -> PathBuf {
-    let key = path_key(desired);
-    if !desired.exists() && !reserved_lower.contains(&key) {
+    let key = desired.to_string_lossy().to_ascii_lowercase();
+    if !path_or_ci_sibling_exists(desired) && !reserved_lower.contains(&key) {
         reserved_lower.insert(key);
         return desired.to_path_buf();
     }
@@ -274,14 +276,41 @@ pub fn disambiguate_destination(desired: &Path, reserved_lower: &mut HashSet<Str
             _ => format!("{stem} ({counter})"),
         };
         let candidate = parent.join(candidate_name);
-        let candidate_key = path_key(&candidate);
-        if !candidate.exists() && !reserved_lower.contains(&candidate_key) {
+        let candidate_key = candidate.to_string_lossy().to_ascii_lowercase();
+        if !path_or_ci_sibling_exists(&candidate) && !reserved_lower.contains(&candidate_key) {
             reserved_lower.insert(candidate_key);
             return candidate;
         }
     }
 
     desired.to_path_buf()
+}
+
+fn path_or_ci_sibling_exists(candidate: &Path) -> bool {
+    if candidate.exists() {
+        return true;
+    }
+    #[cfg(not(windows))]
+    {
+        let Some(parent) = candidate.parent() else {
+            return false;
+        };
+        let Some(target_name) = candidate.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if let Ok(entries) = fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|existing| existing.eq_ignore_ascii_case(target_name))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn path_key(path: &Path) -> String {

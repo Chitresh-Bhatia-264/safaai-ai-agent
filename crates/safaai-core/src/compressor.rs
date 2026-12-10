@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -267,6 +267,7 @@ pub fn apply_transparent_ntfs_compression(
     logical_size: u64,
     cluster_size: u64,
 ) -> io::Result<(u64 /* before_on_disk */, u64 /* after_on_disk */)> {
+    use std::fs::OpenOptions;
     use std::os::windows::io::AsRawHandle;
 
     const FSCTL_SET_EXTERNAL_BACKING: u32 = 0x0009_030C;
@@ -378,6 +379,7 @@ pub fn apply_transparent_ntfs_compression(
 /// Removes transparent WOF LZX / NTFS LZNT1 compression during 1-Click Undo.
 #[cfg(windows)]
 pub fn remove_transparent_ntfs_compression(path: &Path) -> io::Result<()> {
+    use std::fs::OpenOptions;
     use std::os::windows::io::AsRawHandle;
 
     const FSCTL_DELETE_EXTERNAL_BACKING: u32 = 0x0009_0314;

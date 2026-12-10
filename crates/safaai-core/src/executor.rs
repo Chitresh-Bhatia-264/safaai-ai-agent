@@ -22,6 +22,7 @@ use crate::models::{
 use crate::safety::{disambiguate_destination, is_reparse_or_symlink, validate_target_root};
 
 const LOW_DISK_SPACE_THRESHOLD: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
+#[cfg(windows)]
 const MIN_EVACUATION_DRIVE_FREE: u64 = 15 * 1024 * 1024 * 1024; // 15 GiB
 const CROSS_DRIVE_VAULT_NAME: &str = ".safaai_quarantine_vault";
 

@@ -75,20 +75,18 @@ impl Journal {
         Self::external_journal_dir(target_root).join(JOURNAL_FILE_NAME)
     }
 
-    /// External quarantine directory on the SAME drive when possible (instant `O(1)` `fs::rename`),
-    /// completely outside `target_root` so Windows Explorer `Properties -> Size on disk` on `target_root`
-    /// strictly decreases!
+    /// External quarantine directory on the SAME drive/mount when possible (instant `O(1)` `fs::rename`),
+    /// completely outside `target_root` so folder `Size on disk` strictly decreases!
     pub fn quarantine_root_for(target_root: &Path) -> PathBuf {
-        // If `target_root` is on the same drive as `app_data_root()`, keep quarantine inside `%LOCALAPPDATA%\Safaai\quarantine`
         let app_root = Self::app_data_root();
-        if same_volume_prefix(target_root, &app_root) {
+        if same_volume_or_device(target_root, &app_root) {
             return app_root.join("quarantine");
         }
 
-        // For secondary drives (e.g. `E:\SomeFolder`), use `E:\.safaai_vault\quarantine`
-        // (still 100% outside `E:\SomeFolder` while remaining on `E:\` for O(1) rename!).
-        if let Some(drive_root) = volume_root(target_root) {
-            let vault = drive_root.join(".safaai_vault").join("quarantine");
+        // For secondary drives / separate mounts (e.g. `E:\SomeFolder` on Windows or `/tmp` tmpfs vs `/home` ext4 on Linux),
+        // place `.safaai_vault/quarantine` on the SAME volume/mount outside `target_root` for O(1) `fs::rename`!
+        if let Some(mount_base) = same_mount_vault_base(target_root) {
+            let vault = mount_base.join(".safaai_vault").join("quarantine");
             if fs::create_dir_all(&vault).is_ok() {
                 return vault;
             }
@@ -495,6 +493,7 @@ impl Journal {
     }
 }
 
+#[cfg(windows)]
 fn volume_root(p: &Path) -> Option<PathBuf> {
     let mut comps = p.components();
     let first = comps.next()?;
@@ -510,9 +509,33 @@ fn volume_root(p: &Path) -> Option<PathBuf> {
     }
 }
 
-fn same_volume_prefix(a: &Path, b: &Path) -> bool {
+#[cfg(windows)]
+fn same_volume_or_device(a: &Path, b: &Path) -> bool {
     match (volume_root(a), volume_root(b)) {
         (Some(va), Some(vb)) => path_key(&va) == path_key(&vb),
         _ => false,
     }
+}
+
+#[cfg(windows)]
+fn same_mount_vault_base(target_root: &Path) -> Option<PathBuf> {
+    volume_root(target_root)
+}
+
+#[cfg(not(windows))]
+fn same_volume_or_device(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+            return ma.dev() == mb.dev();
+        }
+    }
+    let _ = (a, b);
+    false
+}
+
+#[cfg(not(windows))]
+fn same_mount_vault_base(target_root: &Path) -> Option<PathBuf> {
+    target_root.parent().map(Path::to_path_buf)
 }
