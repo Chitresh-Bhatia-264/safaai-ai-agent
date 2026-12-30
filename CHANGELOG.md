@@ -31,6 +31,12 @@ Security & data-safety release. **Upgrading from 0.3.x is strongly recommended.*
   reported as success.
 
 ### Added
+- **`safaai ui` — local web dashboard.** Scan a folder, filter and toggle every suggested change, choose
+  Safe quarantine or Free space, apply, and undo from the result screen or the History drawer. Served from
+  the binary on `127.0.0.1` with a per-launch token, Host/Origin checks, strict CSP and no remote resources;
+  responsive light/dark design that works offline.
+- CI: pull requests test Windows + Linux; macOS runs on `main` and releases (saves ~75% of Actions minutes
+  on private repositories).
 - `SECURITY.md`, `docs/ENTERPRISE.md`, this changelog.
 - CI: `cargo-deny` (advisories, licenses, sources), SHA-pinned actions, least-privilege tokens, Dependabot.
 - Releases: build-provenance attestations, CycloneDX SBOM, optional Authenticode signing, tests before build,

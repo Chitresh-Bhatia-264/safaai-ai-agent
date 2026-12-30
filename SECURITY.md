@@ -36,7 +36,8 @@ unless they ask not to be.
 | Quarantine is private | Vault folders are restricted to the current user (+SYSTEM/Administrators on Windows; mode 0700 on Unix). Pre-existing linked or foreign-owned vaults are never adopted. |
 | No silent corruption | Undo re-checks size and BLAKE3 before restoring; zip compaction and cross-drive moves are hash-verified and fsynced before originals are removed. |
 | No privilege escalation by accident | File-changing commands refuse to run as Administrator/root unless `--allow-elevated` is passed. |
-| No network | The binary makes no network connections and sends no telemetry. |
+| No network | The binary makes no outbound connections and sends no telemetry. The optional `safaai ui` dashboard listens on `127.0.0.1` only and requires a per-launch random token on every API call. |
+| Dashboard can't be driven by websites | `safaai ui` rejects foreign `Host`/`Origin` headers (DNS rebinding, CSRF), requires `POST` + JSON + the token header, serves a strict CSP with no remote resources, and renders file names as text only. |
 
 ## Verifying releases
 

@@ -1,6 +1,7 @@
 mod render;
 mod theme;
 mod tui;
+mod webui;
 mod wizard;
 
 use std::fs;
@@ -44,6 +45,25 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Open the Safaai dashboard in your browser (served locally by this binary; nothing leaves your PC)
+    Ui {
+        /// Port to listen on (127.0.0.1 only). Defaults to a random free port.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+
+        /// Print the dashboard link instead of opening the default browser
+        #[arg(long)]
+        no_open: bool,
+
+        /// Minimum age in days before installers/archives become quarantine candidates
+        #[arg(long, default_value_t = DEFAULT_STALE_INSTALLER_DAYS)]
+        stale_days: u64,
+
+        /// Days to retain quarantined files before expiry
+        #[arg(long, default_value_t = DEFAULT_QUARANTINE_DAYS)]
+        retention_days: u64,
+    },
+
     /// Launch the full-screen interactive Terminal UI (browse tree, toggle files with Space, 1-key Apply & Undo)
     Tui {
         /// Folder to inspect and clean (defaults to last cleaned folder)
@@ -221,7 +241,9 @@ fn main() -> ExitCode {
 fn changes_files(command: Option<&Commands>) -> bool {
     match command {
         None => true, // interactive wizard can apply
-        Some(Commands::Tui { .. }) | Some(Commands::Undo { .. }) => true,
+        Some(Commands::Tui { .. }) | Some(Commands::Undo { .. }) | Some(Commands::Ui { .. }) => {
+            true
+        }
         Some(Commands::Clean { apply, .. }) | Some(Commands::Purge { apply, .. }) => *apply,
         _ => false,
     }
@@ -242,6 +264,20 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     match command {
+        Commands::Ui {
+            port,
+            no_open,
+            stale_days,
+            retention_days,
+        } => {
+            webui::run(webui::UiOptions {
+                port,
+                open_browser: !no_open,
+                stale_days,
+                retention_days,
+                allow_elevated: cli.allow_elevated,
+            })?;
+        }
         Commands::Tui {
             folder,
             no_group,
