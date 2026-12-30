@@ -1,0 +1,51 @@
+# Security Policy
+
+Safaai moves, compresses and restores files on users' machines, so we treat any bug that could lose data,
+touch files outside the folder a user chose, or expose quarantined files to other users as a security issue.
+
+## Supported versions
+
+| Version | Supported |
+| :------ | :-------- |
+| 0.4.x   | ✅ Security fixes |
+| < 0.4   | ❌ Please upgrade (0.3.x has known critical issues fixed in 0.4.0) |
+
+## Reporting a vulnerability
+
+**Please do not open a public issue for security problems.**
+
+Report privately through GitHub: **Security → Report a vulnerability** on this repository
+(GitHub Private Vulnerability Reporting). Include:
+
+- the Safaai version (`safaai --version`) and OS,
+- the exact command or TUI steps,
+- a minimal folder layout or script that reproduces the problem, and
+- what you expected versus what happened.
+
+We aim to acknowledge reports within **3 business days**, share an assessment within **10 business days**,
+and ship fixes for critical issues as fast as possible. Reporters are credited in the release notes
+unless they ask not to be.
+
+## Security model (summary)
+
+| Guarantee | How it is enforced |
+| :-- | :-- |
+| Dry-run by default | Nothing changes on disk without `--apply` or an explicit confirmation. |
+| Only the chosen folder is touched | Targets are validated by absolute **and** real (symlink/junction-resolved) path; OS, Program Files, AppData, `/usr`, `/etc`, … trees are refused by prefix; every planned action and every undo entry must stay inside the target. |
+| Undo cannot be weaponised | Journals live in per-user app data, never inside the target. Undo/purge only replay runs whose quarantine location matches what Safaai itself creates and whose paths stay inside the target / quarantine. |
+| Quarantine is private | Vault folders are restricted to the current user (+SYSTEM/Administrators on Windows; mode 0700 on Unix). Pre-existing linked or foreign-owned vaults are never adopted. |
+| No silent corruption | Undo re-checks size and BLAKE3 before restoring; zip compaction and cross-drive moves are hash-verified and fsynced before originals are removed. |
+| No privilege escalation by accident | File-changing commands refuse to run as Administrator/root unless `--allow-elevated` is passed. |
+| No network | The binary makes no network connections and sends no telemetry. |
+
+## Verifying releases
+
+Every release ships `SHA256SUMS.txt`, a CycloneDX SBOM (`*.cdx.json`) and a GitHub build-provenance
+attestation for each artifact:
+
+```bash
+gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent
+```
+
+CI runs `cargo-deny` (RustSec advisories, licenses, sources) on every change, and all GitHub Actions are
+pinned to commit SHAs.

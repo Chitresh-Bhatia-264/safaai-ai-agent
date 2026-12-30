@@ -5,6 +5,14 @@ on:
     branches: [main, master]
   pull_request:
 
+# Least privilege: CI only needs to read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -19,24 +27,27 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      # Third-party actions are pinned to full commit SHAs (tags can be moved); Dependabot keeps them current.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97.1"
           components: rustfmt, clippy
 
       - name: Cache Cargo registry & build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Strict Clippy lint check (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run unit, edge-case & randomized fuzz tests
+      - name: Run unit, edge-case, security & randomized fuzz tests
         run: cargo test --workspace --locked
 
       - name: Run synthetic 1,000-file read-only benchmark smoke test
@@ -44,4 +55,17 @@ jobs:
         run: |
           BENCH_DIR="${RUNNER_TEMP}/safaai-ci-bench"
           rm -rf "${BENCH_DIR}"
-          cargo run --release -p safaai-cli -- bench "${BENCH_DIR}" --seed-synthetic-files 1000 --iterations 3 --markdown
+          cargo run --release --locked -p safaai-cli -- bench "${BENCH_DIR}" --seed-synthetic-files 1000 --iterations 3 --markdown
+
+  supply-chain:
+    name: Supply chain (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Advisories, licenses, bans & sources
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories licenses bans sources
