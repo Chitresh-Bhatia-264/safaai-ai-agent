@@ -6,8 +6,14 @@ pub enum SafaaiError {
     #[error("Target directory does not exist or is not a folder: {0}")]
     InvalidRoot(PathBuf),
 
-    #[error("Refusing to operate directly on filesystem root or critical OS directory: {0}")]
+    #[error("Refusing to operate on a filesystem root, OS / installed-software folder, or Safaai vault: {0}")]
     ProtectedSystemRoot(PathBuf),
+
+    #[error("Refusing to operate on a symlink / junction target (pass the real folder path instead): {0}")]
+    SymlinkRoot(PathBuf),
+
+    #[error("Refusing untrusted journal entry: {0}")]
+    UntrustedJournal(String),
 
     #[error("No Safaai journal found in {0} — nothing to undo yet")]
     JournalNotFound(PathBuf),

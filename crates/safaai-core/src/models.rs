@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 pub const QUARANTINE_DIR_NAME: &str = ".safaai_quarantine";
 pub const JOURNAL_FILE_NAME: &str = "journal.sqlite3";
+/// Same-volume quarantine vault created next to (never inside) a target folder on a secondary drive/mount.
+pub const VAULT_DIR_NAME: &str = ".safaai_vault";
+/// Cross-drive evacuation vault created at the root of a spacious secondary fixed drive.
+pub const CROSS_DRIVE_VAULT_NAME: &str = ".safaai_quarantine_vault";
 pub const DEFAULT_QUARANTINE_DAYS: u64 = 30;
 pub const DEFAULT_STALE_INSTALLER_DAYS: u64 = 30;
 

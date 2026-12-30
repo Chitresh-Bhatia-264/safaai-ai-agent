@@ -1004,6 +1004,7 @@ dependencies = [
  "blake3",
  "chrono",
  "flate2",
+ "libc",
  "rayon",
  "rusqlite",
  "serde",
