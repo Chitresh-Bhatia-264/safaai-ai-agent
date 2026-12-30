@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -71,7 +71,8 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
                 + plan.stale_installers_count
                 + plan.rebuildable_caches_count;
 
-            let physical_freed = if candidate_evac_drive.is_some() || use_os_recycle {
+            // The OS Recycle Bin / Trash lives on the SAME volume, so recycling frees nothing until it is emptied.
+            let physical_freed = if candidate_evac_drive.is_some() {
                 reclaim + before_storage.legacy_bloat_bytes
             } else {
                 plan.compression_bytes_reclaimable + before_storage.legacy_bloat_bytes
@@ -104,7 +105,7 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
             }
         };
 
-        let physical_freed = if candidate_evac_drive.is_some() || use_os_recycle {
+        let physical_freed = if candidate_evac_drive.is_some() {
             plan.total_bytes_reclaimable + before_storage.legacy_bloat_bytes
         } else {
             plan.compression_bytes_reclaimable + before_storage.legacy_bloat_bytes
@@ -142,7 +143,14 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
             caches_cleaned: plan.rebuildable_caches_count,
             before_storage,
             after_storage: after_snap,
-            warnings: Vec::new(),
+            warnings: if use_os_recycle && plan.total_bytes_reclaimable > 0 {
+                vec![recycle_bin_notice(
+                    plan.total_bytes_reclaimable
+                        .saturating_sub(plan.compression_bytes_reclaimable),
+                )]
+            } else {
+                Vec::new()
+            },
         });
     }
 
@@ -184,8 +192,17 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
     let mut reserved_dests = HashSet::new();
     let mut actions_applied = 0usize;
     let mut actions_skipped = 0usize;
-    let mut bytes_cleaned = before_storage.legacy_bloat_bytes;
-    let mut physical_drive_bytes_freed = before_storage.legacy_bloat_bytes;
+    // Legacy in-folder bloat only counts as reclaimed if `open_or_create` actually removed it
+    // (it is deliberately kept while old quarantined files still live inside it).
+    let legacy_reclaimed = if target_root.join(QUARANTINE_DIR_NAME).exists() {
+        0
+    } else {
+        before_storage.legacy_bloat_bytes
+    };
+    let mut bytes_cleaned = legacy_reclaimed;
+    let mut physical_drive_bytes_freed = legacy_reclaimed;
+    let mut recycled_bytes = 0u64;
+    let mut keeper_checks: HashMap<PathBuf, bool> = HashMap::new();
     let mut duplicate_bytes_cleaned = 0u64;
     let mut extracted_archive_bytes_cleaned = 0u64;
     let mut superseded_bytes_cleaned = 0u64;
@@ -230,13 +247,15 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
                 .unwrap_or("cache");
 
             if use_os_recycle || candidate_evac_drive.is_some() {
-                match trash::delete(&action.source_path) {
+                // Directories cannot be streamed across drives, so in evacuation mode caches go to the
+                // Recycle Bin too — journaled, so `undo` can put them back.
+                match recycle_journaled(&journal, &run_id, action, None)? {
                     Ok(()) => {
                         actions_applied += 1;
                         caches_cleaned += 1;
                         cache_bytes_cleaned += action.file_size;
                         bytes_cleaned += action.file_size;
-                        physical_drive_bytes_freed += action.file_size;
+                        recycled_bytes += action.file_size;
                     }
                     Err(e) => {
                         actions_skipped += 1;
@@ -500,29 +519,56 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
                     if let Some(expected) = &action.blake3_hash {
                         if expected != &live_hash {
                             actions_skipped += 1;
+                            warnings.push(format!(
+                                "Skipped '{}': contents changed since the scan (BLAKE3 mismatch)",
+                                action.source_path.display()
+                            ));
                             continue;
                         }
                     }
                     recorded_hash = Some(live_hash);
                 }
-                _ => {
+                Ok(_) => {
                     actions_skipped += 1;
+                    warnings.push(format!(
+                        "Skipped '{}': size changed since the scan",
+                        action.source_path.display()
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    actions_skipped += 1;
+                    warnings.push(format!(
+                        "Skipped '{}': could not re-hash before moving ({e})",
+                        action.source_path.display()
+                    ));
                     continue;
                 }
             }
         }
 
+        // A duplicate may only leave if the copy we keep is still there, unchanged, and byte-identical.
+        if let ActionKind::QuarantineDuplicate { keeper_path } = &action.kind {
+            let ok = *keeper_checks.entry(keeper_path.clone()).or_insert_with(|| {
+                keeper_still_matches(keeper_path, action.file_size, action.blake3_hash.as_deref())
+            });
+            if !ok {
+                actions_skipped += 1;
+                warnings.push(format!(
+                    "Kept '{}': its surviving copy '{}' is missing or changed since the scan",
+                    action.source_path.display(),
+                    keeper_path.display()
+                ));
+                continue;
+            }
+        }
+
         if action.kind.is_quarantine() && use_os_recycle {
-            let file_on_disk = query_file_size_on_disk(
-                &action.source_path,
-                action.file_size,
-                vol_profile.cluster_size,
-            );
-            match trash::delete(&action.source_path) {
+            match recycle_journaled(&journal, &run_id, action, recorded_hash.as_deref())? {
                 Ok(()) => {
                     actions_applied += 1;
-                    bytes_cleaned += file_on_disk;
-                    physical_drive_bytes_freed += file_on_disk;
+                    bytes_cleaned += action.file_size;
+                    recycled_bytes += action.file_size;
                     account_quarantine_kind(
                         &action.kind,
                         action.file_size,
@@ -615,6 +661,10 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
         }
     }
 
+    if recycled_bytes > 0 {
+        warnings.push(recycle_bin_notice(recycled_bytes));
+    }
+
     let final_status = if actions_applied > 0 {
         "applied"
     } else {
@@ -656,6 +706,127 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
         after_storage,
         warnings,
     })
+}
+
+/// Journal action kind for items sent to the OS Recycle Bin / Trash. `dest_path` stores the original
+/// path (the OS owns the real location); Undo restores it through the platform trash API.
+const RECYCLE_KIND: &str = "recycle_os_trash";
+
+fn recycle_bin_notice(bytes: u64) -> String {
+    format!(
+        "{} went to the OS Recycle Bin / Trash, which lives on the same drive: that space is only freed once \
+         the Recycle Bin is emptied. Until then `safaai undo` can put everything back.",
+        crate::models::format_bytes(bytes)
+    )
+}
+
+/// Write-ahead journals a Recycle Bin move so Undo can find and restore the item later.
+/// Outer `Result` = journal failure (abort run); inner = this item could not be recycled.
+fn recycle_journaled(
+    journal: &Journal,
+    run_id: &str,
+    action: &crate::models::PlannedAction,
+    blake3_hash: Option<&str>,
+) -> Result<std::result::Result<(), String>> {
+    let op_id = journal.record_pending_op(
+        run_id,
+        action.seq,
+        RECYCLE_KIND,
+        &action.source_path,
+        &action.source_path,
+        action.file_size,
+        blake3_hash,
+    )?;
+    match trash::delete(&action.source_path) {
+        Ok(()) => {
+            journal.mark_op_applied(op_id)?;
+            Ok(Ok(()))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            journal.mark_op_failed(op_id, &msg)?;
+            Ok(Err(msg))
+        }
+    }
+}
+
+/// The surviving copy of a duplicate group must still exist as a regular file with the same size
+/// and (when known) the same BLAKE3 digest before any of its duplicates are removed.
+fn keeper_still_matches(keeper: &Path, size: u64, expected_hash: Option<&str>) -> bool {
+    let Ok(meta) = fs::symlink_metadata(keeper) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() != size {
+        return false;
+    }
+    match expected_hash {
+        Some(expected) => hash_file_blake3(keeper)
+            .map(|(h, len)| len == size && h == expected)
+            .unwrap_or(false),
+        None => true,
+    }
+}
+
+/// Restores the most recent Recycle Bin item whose original path is `original` and that was deleted
+/// at or after `since_unix` (the run's start), so unrelated older items are never touched.
+#[cfg(any(
+    windows,
+    all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    )
+))]
+fn restore_from_os_trash(original: &Path, since_unix: i64) -> std::result::Result<(), String> {
+    use trash::os_limited::{list, restore_all};
+
+    if fs::symlink_metadata(original).is_ok() {
+        return Err(format!(
+            "'{}' already exists again; restore the older copy manually from the Recycle Bin",
+            original.display()
+        ));
+    }
+    // Compare real paths: the journal may hold an 8.3 short path (`C:\Users\JOHNDO~1\...`) while the
+    // Recycle Bin records the long form, so canonicalize the (existing) parent folder on both sides.
+    let real_key = |p: &Path| -> Option<String> {
+        let parent = p.parent()?;
+        let real_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        Some(path_key(
+            &crate::safety::strip_verbatim(&real_parent).join(p.file_name()?),
+        ))
+    };
+    let want = real_key(original).ok_or("invalid original path")?;
+    let mut candidates: Vec<_> = list()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|item| {
+            item.time_deleted >= since_unix - 5
+                && real_key(&item.original_path()).as_deref() == Some(want.as_str())
+        })
+        .collect();
+    candidates.sort_by_key(|item| std::cmp::Reverse(item.time_deleted));
+    candidates.truncate(1);
+    if candidates.is_empty() {
+        return Err("not found in the Recycle Bin / Trash (it may have been emptied)".to_string());
+    }
+    restore_all(candidates).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(
+    windows,
+    all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    )
+)))]
+fn restore_from_os_trash(original: &Path, _since_unix: i64) -> std::result::Result<(), String> {
+    Err(format!(
+        "this OS does not allow programmatic Trash restore; use Finder > Put Back for '{}'",
+        original.display()
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -729,6 +900,39 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
     let short_run = run.run_id.chars().take(8).collect::<String>();
 
     for op in ops {
+        if op.action_kind == RECYCLE_KIND {
+            let inside = path_key(&op.source_path) != path_key(&abs_root)
+                && path_is_within(&op.source_path, &abs_root)
+                && resolves_within(&op.source_path, &abs_root);
+            if !inside {
+                failed_operations += 1;
+                warnings.push(format!(
+                    "Refused journal entry #{} ({RECYCLE_KIND}): '{}' is outside the target folder",
+                    op.op_id,
+                    op.source_path.display()
+                ));
+                continue;
+            }
+            if let Some(parent) = op.source_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            match restore_from_os_trash(&op.source_path, run.created_at.timestamp()) {
+                Ok(()) => {
+                    journal.mark_op_undone(op.op_id)?;
+                    operations_restored += 1;
+                    bytes_restored += op.file_size;
+                }
+                Err(why) => {
+                    failed_operations += 1;
+                    warnings.push(format!(
+                        "Could not restore '{}' from the Recycle Bin: {why}",
+                        op.source_path.display()
+                    ));
+                }
+            }
+            continue;
+        }
+
         if !op.dest_path.exists() {
             failed_operations += 1;
             warnings.push(format!(
@@ -760,11 +964,22 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
         }
 
         if op.action_kind == "compress_ntfs_in_place" {
-            let _ = remove_transparent_ntfs_compression(&op.dest_path);
-            journal.mark_op_undone(op.op_id)?;
-            operations_restored += 1;
-            files_decompressed += 1;
-            bytes_restored += op.file_size;
+            match remove_transparent_ntfs_compression(&op.dest_path) {
+                Ok(()) => {
+                    journal.mark_op_undone(op.op_id)?;
+                    operations_restored += 1;
+                    files_decompressed += 1;
+                    bytes_restored += op.file_size;
+                }
+                Err(e) => {
+                    // The file is intact and readable either way; only its on-disk compression remains.
+                    failed_operations += 1;
+                    warnings.push(format!(
+                        "Could not remove NTFS compression from '{}' ({e}); the file is intact",
+                        op.dest_path.display()
+                    ));
+                }
+            }
             continue;
         }
 
@@ -983,6 +1198,9 @@ fn move_file_same_or_cross_drive(src: &Path, dst: &Path) -> io::Result<()> {
         copied += n as u64;
     }
     out_f.flush()?;
+    // Durability: the copy must be on stable storage before the source is unlinked, or a power cut
+    // between the two steps could lose the only copy.
+    out_f.sync_all()?;
     drop(out_f);
     drop(in_f);
 

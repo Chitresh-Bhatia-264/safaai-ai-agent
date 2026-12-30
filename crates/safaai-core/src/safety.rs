@@ -329,6 +329,63 @@ pub fn resolves_within(path: &Path, base: &Path) -> bool {
     false
 }
 
+/// Returns `true` when the process runs with elevated rights (an elevated Windows Administrator token,
+/// or effective UID 0 on Unix). Destructive CLI commands refuse to run elevated unless explicitly allowed.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+
+        type Handle = *mut c_void;
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(process: Handle, desired_access: u32, token: *mut Handle) -> i32;
+            fn GetTokenInformation(
+                token: Handle,
+                class: u32,
+                info: *mut c_void,
+                info_len: u32,
+                return_len: *mut u32,
+            ) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> Handle;
+            fn CloseHandle(handle: Handle) -> i32;
+        }
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+        // SAFETY: the token handle is closed on every path; `elevation` is a valid 4-byte out buffer.
+        unsafe {
+            let mut token: Handle = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation = 0u32;
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elevation as *mut u32).cast(),
+                4,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation != 0
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        false
+    }
+}
+
 /// Creates `dir` if needed and restricts it to the current user (plus SYSTEM and Administrators
 /// on Windows; mode `0700` on Unix). Fails — so callers can fall back to private per-user storage —
 /// if `dir` is a symlink/junction, is not a directory, is owned by another user, or cannot be locked down.

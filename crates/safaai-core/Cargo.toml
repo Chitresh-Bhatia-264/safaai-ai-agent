@@ -12,6 +12,7 @@ bundled-sqlite = ["rusqlite/bundled"]
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
+crc32fast = "1.4"
 flate2.workspace = true
 rayon.workspace = true
 serde.workspace = true

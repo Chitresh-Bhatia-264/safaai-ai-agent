@@ -1003,6 +1003,7 @@ version = "0.3.0"
 dependencies = [
  "blake3",
  "chrono",
+ "crc32fast",
  "flate2",
  "libc",
  "rayon",
