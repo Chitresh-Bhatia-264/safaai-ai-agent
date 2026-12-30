@@ -33,6 +33,8 @@ unless they ask not to be.
 | Dry-run by default | Nothing changes on disk without `--apply` or an explicit confirmation. |
 | Only the chosen folder is touched | Targets are validated by absolute **and** real (symlink/junction-resolved) path; OS, Program Files, AppData, `/usr`, `/etc`, … trees are refused by prefix; every planned action and every undo entry must stay inside the target. |
 | Undo cannot be weaponised | Journals live in per-user app data, never inside the target. Undo/purge only replay runs whose quarantine location matches what Safaai itself creates and whose paths stay inside the target / quarantine. |
+| Provable cleanups | Every run is sealed into a BLAKE3 hash-chained Cleanup Receipt; `safaai receipt` exports it and `safaai verify-receipt` detects any edit. |
+| IT policy | A machine-wide, restrict-only, fail-closed `policy.toml` is enforced inside the engine for every interface (see `docs/ENTERPRISE.md`). |
 | Quarantine is private | Vault folders are restricted to the current user (+SYSTEM/Administrators on Windows; mode 0700 on Unix). Pre-existing linked or foreign-owned vaults are never adopted. |
 | No silent corruption | Undo re-checks size and BLAKE3 before restoring; zip compaction and cross-drive moves are hash-verified and fsynced before originals are removed. |
 | No privilege escalation by accident | File-changing commands refuse to run as Administrator/root unless `--allow-elevated` is passed. |

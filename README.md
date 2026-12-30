@@ -1,6 +1,6 @@
 #  Safaai (`safaai` v0.4.0)
 
-> **"Laptop ki safai karne wala local AI agent"** — A 100% local, zero-cloud, safe-by-design **Disk-Space Reclamation & Folder Intelligence Engine** in pure Rust (`CLI Wizard` + full-screen `ratatui` TUI) with transactional **1-Click SQLite WAL Undo**.
+> **"Laptop ki safai — bina kuch khoye."** The disk cleaner that can **prove** it lost nothing: every cleanup comes with a sealed, verifiable **Cleanup Receipt**, a 30-day undo, and IT-enforceable **policy**. 100% local, pure Rust, with a browser dashboard (`safaai ui`), CLI and TUI.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-cyan.svg)](./LICENSE)
 [![Rust: 2021 Edition](https://img.shields.io/badge/rust-stable-orange.svg)](./Cargo.toml)
@@ -24,6 +24,34 @@ See [DESIGN.md](./DESIGN.md) for the full systems architecture, threat model, an
 
 ---
 
+## What Makes Safaai Different
+
+Other cleaners ask you to *trust* them. Safaai shows its work.
+
+1. **Cleanup Receipts — proof, not promises.** When a cleanup finishes, Safaai *seals* it: every change
+   (what moved, from where, to where, its size and BLAKE3 fingerprint) is folded into a hash chain whose
+   root is stored in the journal. Export it any time:
+   ```bat
+   safaai receipt .\Downloads              :: human-readable Markdown
+   safaai receipt .\Downloads --json --out r.json
+   safaai verify-receipt r.json            :: any edit to the file is detected
+   ```
+   The dashboard has **Download receipt** on every run. If the journal is edited after sealing, the receipt
+   says **MODIFIED** instead of *Verified*.
+2. **Reclaims space without deleting your unique files.** Lossless NTFS compression (same filename, opens
+   normally) and verified `.zip` compaction — not just duplicate removal.
+3. **Built for IT from day one.** A machine-wide `policy.toml` (restrict-only, fail-closed) controls which
+   folders and actions are allowed, minimum retention, forced re-hashing, and copies every receipt to an
+   audit share. It is enforced inside the engine, so the CLI, TUI and dashboard all obey it. See
+   [`docs/ENTERPRISE.md`](./docs/ENTERPRISE.md#8-it-policy-policytoml) and
+   [`docs/policy.example.toml`](./docs/policy.example.toml).
+4. **Undo you can rely on.** 30-day private quarantine, Recycle Bin restores, hash-verified restores, and
+   refusal of any journal entry that points outside the folder.
+5. **Local-first, no account.** No uploads, no telemetry; the dashboard runs on `127.0.0.1` from the same
+   single binary.
+
+---
+
 ## The 6-Engine Zero-Loss Pipeline
 
 1. **3-Stage Parallel `BLAKE3` Deduplicator** (`Rayon`):
@@ -39,7 +67,7 @@ See [DESIGN.md](./DESIGN.md) for the full systems architecture, threat model, an
 5. **Lossless Physical Storage Compaction**:
    - **NTFS (Windows 10/11)**: Transparent Kernel `WOF LZX` compression (`DeviceIoControl` `FSCTL_SET_EXTERNAL_BACKING`) — files keep their exact original filename and shrink physically in Windows Explorer `Size on disk` (`GetCompressedFileSizeW` cluster-verified).
    - **ExFAT / FAT / Non-NTFS**: `BLAKE3` round-trip verified `.zip` compaction with bit-exact Undo decompression.
-6. **Bounded `O(1)` Local Content-Peek AI (`content_ai.rs`)**:
+6. **Bounded `O(1)` On-Device Content Sorting (`content_ai.rs`)** — keyword rules, no cloud, no ML model:
    - Decodes mysterious filenames (`10144.pdf`, `Document_009.docx`, `scan_8812.txt`) locally in `< 1 ms` (`<= 96 KiB` read, `/FlateDecode` PDF stream inflation + OOXML `word/document.xml` extraction) into semantic folders (`Bills & Receipts`, `College Notes`, `Internship & Career`, `IDs & Certificates`, `Screenshots <YYYY>`) without sending a single byte over the network.
 
 ---
@@ -65,11 +93,11 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 | :--- | :--- |
 | **Dataset** | **2,500 eligible files** • **106.39 MB** |
 | **Median Total Plan Latency** | **1,376.19 ms** (min `1,301.43 ms` • p95 `1,442.95 ms`) |
-| **Pipeline Stage Split (Median)** | Walk: `449.80 ms` • 3-Stage `BLAKE3`: `184.80 ms` • ZIP-Twin: `0.98 ms` • Compress & Content AI: `612.67 ms` |
+| **Pipeline Stage Split (Median)** | Walk: `449.80 ms` • 3-Stage `BLAKE3`: `184.80 ms` • ZIP-Twin: `0.98 ms` • Compress & content sorting: `612.67 ms` |
 | **Throughput** | **1,817 files/sec** (`77.31 MB/s` effective • `64.41 MB/s` physical hashing read rate) |
 | **3-Stage `BLAKE3` Funnel** | `2,500` eligible -> **`1,950` size-eliminated (`0` reads)** -> `550` edge-probed -> `357` full-streamed (**88.8% disk I/O saved**) |
 | **Peak Process Memory (`RSS`)** | **34.95 MB** (`24.55 MB` current Working Set — `O(1)` bounded streaming) |
-| **Local Content-Peek AI** | **100 opaque `/FlateDecode` PDFs** (`10019.pdf`, ...) decoded locally into `Bills & Receipts` |
+| **On-device content sorting** | **100 opaque `/FlateDecode` PDFs** (`10019.pdf`, ...) decoded locally into `Bills & Receipts` |
 
 ---
 

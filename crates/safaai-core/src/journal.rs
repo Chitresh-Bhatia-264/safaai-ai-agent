@@ -29,6 +29,19 @@ pub struct Journal {
     conn: Connection,
 }
 
+/// Run header fields used to build and seal receipts.
+#[derive(Debug, Clone)]
+pub(crate) struct ReceiptHeader {
+    pub run_id: String,
+    pub target_root: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub status: String,
+    pub bytes_cleaned: u64,
+    pub files_affected: usize,
+    pub sealed_root: Option<String>,
+}
+
 impl Journal {
     /// Centralized app storage root (`%LOCALAPPDATA%\Safaai` on Windows, `~/.safaai` on Unix)
     /// so ZERO SQLite `.sqlite3` / `-wal` / `-shm` metadata files ever pollute or inflate the user's folder!
@@ -281,7 +294,68 @@ impl Journal {
             ",
         )?;
 
+        // v0.4 migration: receipt seal column (older journals simply have unsealed runs).
+        let has_receipt_root: bool = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'receipt_root'")?
+            .exists([])?;
+        if !has_receipt_root {
+            self.conn
+                .execute_batch("ALTER TABLE runs ADD COLUMN receipt_root TEXT;")?;
+        }
+
         Ok(())
+    }
+
+    /// Raw run header exactly as stored (string timestamps keep the receipt seal reproducible).
+    pub(crate) fn receipt_header(&self, run_id: &str) -> Result<ReceiptHeader> {
+        self.conn
+            .query_row(
+                "SELECT run_id, target_root, created_at, expires_at, status, bytes_cleaned,
+                        files_affected, receipt_root
+                 FROM runs WHERE run_id = ?1",
+                params![run_id],
+                |row| {
+                    Ok(ReceiptHeader {
+                        run_id: row.get(0)?,
+                        target_root: row.get(1)?,
+                        created_at: row.get(2)?,
+                        expires_at: row.get(3)?,
+                        status: row.get(4)?,
+                        bytes_cleaned: row.get::<_, i64>(5)?.max(0) as u64,
+                        files_affected: row.get::<_, i64>(6)?.max(0) as usize,
+                        sealed_root: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| SafaaiError::RunNotFound(run_id.to_string()))
+    }
+
+    /// Every operation of a run in write order, for receipts.
+    pub(crate) fn receipt_ops(&self, run_id: &str) -> Result<Vec<crate::receipt::ReceiptOp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, action_kind, source_path, dest_path, file_size, blake3_hash, status
+             FROM operations WHERE run_id = ?1 ORDER BY op_id ASC",
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            let status: String = row.get(6)?;
+            Ok(crate::receipt::ReceiptOp {
+                seq: row.get::<_, i64>(0)?.max(0) as usize,
+                action: row.get(1)?,
+                source: row.get(2)?,
+                destination: row.get(3)?,
+                size: row.get::<_, i64>(4)?.max(0) as u64,
+                blake3: row.get(5)?,
+                applied: status == "applied" || status == "undone",
+                status,
+            })
+        })?;
+        let mut ops = Vec::new();
+        for r in rows {
+            ops.push(r?);
+        }
+        Ok(ops)
     }
 
     pub fn insert_run(
@@ -318,6 +392,20 @@ impl Journal {
              SET status = ?2, bytes_cleaned = ?3, files_affected = ?4
              WHERE run_id = ?1",
             params![run_id, status, bytes_cleaned as i64, files_affected as i64],
+        )?;
+
+        // Seal the run: the receipt root commits to every operation exactly as it finished.
+        let header = self.receipt_header(run_id)?;
+        let ops = self.receipt_ops(run_id)?;
+        let root = crate::receipt::compute_root(
+            &header.run_id,
+            &header.target_root,
+            &header.created_at,
+            &ops,
+        );
+        self.conn.execute(
+            "UPDATE runs SET receipt_root = ?2 WHERE run_id = ?1",
+            params![run_id, root],
         )?;
         Ok(())
     }

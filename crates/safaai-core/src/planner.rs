@@ -47,7 +47,23 @@ const VERSION_NOISE_TOKENS: &[&str] = &[
 ];
 
 /// Scans `config.root` and builds a complete, safe, deterministic `CleanupPlan` without modifying disk.
+/// Enforces this machine's IT policy (`policy.toml`), if one is installed.
 pub fn build_cleanup_plan(config: &ScanConfig) -> Result<CleanupPlan> {
+    build_cleanup_plan_with_policy(config, &crate::policy::EffectivePolicy::system()?)
+}
+
+/// Like [`build_cleanup_plan`] with an explicit policy (tests, tooling).
+pub fn build_cleanup_plan_with_policy(
+    config: &ScanConfig,
+    policy: &crate::policy::EffectivePolicy,
+) -> Result<CleanupPlan> {
+    policy.check_root(&config.root)?;
+    let mut plan = build_cleanup_plan_unpoliced(config)?;
+    policy.filter_plan(&mut plan)?;
+    Ok(plan)
+}
+
+fn build_cleanup_plan_unpoliced(config: &ScanConfig) -> Result<CleanupPlan> {
     let started = Instant::now();
 
     let t_walk = Instant::now();

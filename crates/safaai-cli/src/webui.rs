@@ -280,6 +280,8 @@ pub fn handle(state: &mut UiState, req: &ApiRequest) -> ApiResponse {
         "/api/apply" => parse(&req.body).and_then(|b| api_apply(state, b)),
         "/api/undo" => parse(&req.body).and_then(|b| api_undo(state, b)),
         "/api/history" => parse(&req.body).and_then(api_history),
+        "/api/browse" => parse(&req.body).and_then(api_browse),
+        "/api/receipt" => parse(&req.body).and_then(api_receipt),
         "/api/shutdown" => {
             let mut r = ApiResponse::json(200, &json!({ "ok": true }));
             r.shutdown = true;
@@ -318,6 +320,94 @@ fn refuse_if_elevated(state: &UiState) -> Result<(), String> {
     Ok(())
 }
 
+fn policy_summary() -> Value {
+    match safaai_core::EffectivePolicy::system() {
+        Ok(p) => json!({
+            "managed": p.is_managed(),
+            "rules": p.describe(),
+            "allow_free_space": p.allows_free_space(),
+        }),
+        Err(e) => json!({ "managed": true, "rules": [e.to_string()], "allow_free_space": false }),
+    }
+}
+
+#[derive(Deserialize)]
+struct BrowseBody {
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+/// Lists sub-folders so users can pick a folder instead of typing a path. Read-only: names only.
+fn api_browse(body: BrowseBody) -> Result<Value, String> {
+    let Some(path) = body.path.filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(json!({ "path": null, "parent": null, "entries": browse_roots() }));
+    };
+    let abs = std::path::absolute(&path).map_err(|e| e.to_string())?;
+    let read =
+        std::fs::read_dir(&abs).map_err(|e| format!("Cannot open '{}': {e}", abs.display()))?;
+    let mut entries: Vec<(String, PathBuf)> = read
+        .flatten()
+        .filter(|e| {
+            std::fs::symlink_metadata(e.path())
+                .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, _)| {
+            !name.starts_with('.')
+                && !name.starts_with('$')
+                && !name.eq_ignore_ascii_case("System Volume Information")
+        })
+        .collect();
+    entries.sort_by_key(|(name, _)| name.to_lowercase());
+    entries.truncate(1000);
+    Ok(json!({
+        "path": abs,
+        "parent": abs.parent(),
+        "protected": safaai_core::safety::is_protected_system_root(&abs),
+        "entries": entries
+            .into_iter()
+            .map(|(name, path)| json!({ "name": name, "path": path }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+fn browse_roots() -> Vec<Value> {
+    let mut roots = Vec::new();
+    for key in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(key) {
+            let p = PathBuf::from(&home);
+            if p.is_dir() && !roots.iter().any(|r: &Value| r["path"] == json!(p)) {
+                roots.push(json!({ "name": "Home", "path": p }));
+            }
+        }
+    }
+    #[cfg(windows)]
+    for letter in b'A'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", letter as char));
+        if drive.is_dir() {
+            roots.push(json!({ "name": format!("Drive {}:", letter as char), "path": drive }));
+        }
+    }
+    #[cfg(not(windows))]
+    roots.push(json!({ "name": "Computer (/)", "path": "/" }));
+    roots
+}
+
+#[derive(Deserialize)]
+struct ReceiptBody {
+    folder: PathBuf,
+    #[serde(default)]
+    run_id: Option<String>,
+}
+
+fn api_receipt(body: ReceiptBody) -> Result<Value, String> {
+    let receipt =
+        safaai_core::build_receipt(&body.folder, body.run_id.as_deref()).map_err(friendly)?;
+    let markdown = safaai_core::render_markdown(&receipt);
+    Ok(json!({ "receipt": receipt, "markdown": markdown }))
+}
+
 fn api_info() -> Value {
     let mut suggestions: Vec<PathBuf> = Vec::new();
     for key in ["USERPROFILE", "HOME"] {
@@ -336,6 +426,7 @@ fn api_info() -> Value {
         "suggested_folders": suggestions,
         "last_folder": load_last_root_hint(),
         "platform": std::env::consts::OS,
+        "policy": policy_summary(),
     })
 }
 

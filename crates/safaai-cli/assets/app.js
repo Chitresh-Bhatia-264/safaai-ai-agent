@@ -159,7 +159,80 @@
     };
     if (state.info.last_folder) addChip(state.info.last_folder, "last cleaned");
     for (const p of state.info.suggested_folders || []) addChip(p);
+
+    const policy = state.info.policy || {};
+    if (policy.managed) {
+      $("policy-banner").hidden = false;
+      $("policy-rules").replaceChildren(...(policy.rules || []).map((r) => el("li", { text: r })));
+    }
+    if (policy.allow_free_space === false) {
+      const free = document.querySelector('input[name="mode"][value="free"]');
+      free.disabled = true;
+      free.closest(".mode-opt").title = "Turned off by your organization";
+      state.freeLocked = true;
+    }
     $("folder").focus();
+  }
+
+  // ---------- folder browser ----------
+  let browsePath = null;
+  async function browse(path) {
+    const list = $("browse-list");
+    list.replaceChildren(el("li", { class: "muted small", text: "Loading…" }));
+    try {
+      const data = await api("browse", { path: path || null });
+      browsePath = data.path;
+      $("browse-path").textContent = data.path || "This computer";
+      $("browse-up").disabled = !data.path;
+      $("browse-up").dataset.parent = data.parent || "";
+      const use = $("browse-use");
+      use.disabled = !data.path || data.protected;
+      use.textContent = data.protected ? "Protected system folder" : "Scan this folder";
+      list.replaceChildren();
+      if (!data.entries.length) list.append(el("li", { class: "muted small", text: "No sub-folders here." }));
+      for (const entry of data.entries) {
+        list.append(el("li", {}, el("button", {
+          type: "button",
+          onclick: () => browse(entry.path),
+          ondblclick: () => { $("browser").close(); $("folder").value = entry.path; scan(entry.path); },
+        }, folderIcon(), entry.name)));
+      }
+    } catch (e) {
+      list.replaceChildren(el("li", { class: "muted small", text: e.message }));
+    }
+  }
+  const folderIcon = () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "ico");
+    svg.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", "M3 6h7l2 2h9v11H3z");
+    svg.append(p);
+    return svg;
+  };
+
+  // ---------- receipts ----------
+  function saveFile(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = el("a", { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  async function downloadReceipt(runId, asJson) {
+    try {
+      const { receipt, markdown } = await api("receipt", { folder: state.folder, run_id: runId || null });
+      const base = `safaai-receipt-${receipt.run_id}`;
+      if (asJson) saveFile(`${base}.json`, JSON.stringify(receipt, null, 2), "application/json");
+      else saveFile(`${base}.md`, markdown, "text/markdown");
+      const label = { verified: "Receipt verified ✓", modified: "Warning: this run's journal was edited after sealing", unsealed: "Receipt saved (older run, not sealed)" };
+      toast(label[receipt.integrity] || "Receipt saved", receipt.integrity === "modified");
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
 
   // ---------- scan ----------
@@ -254,9 +327,11 @@
       if (t) addCat(type, k.label, t.count, t.bytes, k.color);
     }
 
-    $("free-hint").textContent = state.evac
-      ? "Moves removed items to your roomier second drive"
-      : "Recycle Bin — empty it to free the space";
+    $("free-hint").textContent = state.freeLocked
+      ? "Turned off by your organization"
+      : state.evac
+        ? "Moves removed items to your roomier second drive"
+        : "Recycle Bin — empty it to free the space";
 
     renderRows();
     renderSelection();
@@ -392,6 +467,7 @@
     const w = $("done-warnings");
     w.replaceChildren(...(rep.warnings || []).slice(0, 20).map((m) => el("li", { text: m })));
     $("done-undo").hidden = !(rep.actions_applied > 0);
+    $("done-receipt").hidden = !(rep.actions_applied > 0);
     $("done-undo").disabled = !!(state.info && state.info.elevated);
     show("done");
   }
@@ -437,11 +513,20 @@
             el("strong", { text: isNaN(when) ? r.run_id : when.toLocaleString() }),
             el("span", { class: `status ${r.status}`, text: r.status.replace(/_/g, " ") })),
           el("span", { class: "muted small", text: `${fmtBytes(r.bytes_cleaned)} · ${plural(r.files_affected, "change", "changes")} · ${r.run_id}` }),
-          undoable ? el("div", {}, el("button", {
-            class: "btn btn-ghost btn-sm", type: "button",
-            disabled: state.info && state.info.elevated ? "" : null,
-            onclick: () => undo(r.run_id),
-          }, "Undo this run")) : null));
+          el("div", { class: "run-actions" },
+            undoable ? el("button", {
+              class: "btn btn-ghost btn-sm", type: "button",
+              disabled: state.info && state.info.elevated ? "" : null,
+              onclick: () => undo(r.run_id),
+            }, "Undo this run") : null,
+            r.status !== "empty" ? el("button", {
+              class: "btn btn-ghost btn-sm", type: "button", title: "Sealed record of this run (Markdown)",
+              onclick: () => downloadReceipt(r.run_id, false),
+            }, "Receipt") : null,
+            r.status !== "empty" ? el("button", {
+              class: "btn btn-ghost btn-sm", type: "button", title: "Machine-verifiable receipt (JSON)",
+              onclick: () => downloadReceipt(r.run_id, true),
+            }, "JSON") : null)));
       }
     } catch (e) {
       ul.replaceChildren(el("li", { class: "muted", text: e.message }));
@@ -460,6 +545,20 @@
   $("apply-btn").addEventListener("click", openConfirm);
   $("confirm").addEventListener("close", () => { if ($("confirm").returnValue === "go") apply(); });
   $("done-undo").addEventListener("click", () => undo(state.lastRun));
+  $("done-receipt").addEventListener("click", () => downloadReceipt(state.lastRun, false));
+  $("browse-btn").addEventListener("click", () => {
+    $("browser").showModal();
+    const typed = $("folder").value.trim();
+    browse(typed || null);
+  });
+  $("browser-close").addEventListener("click", () => $("browser").close());
+  $("browse-up").addEventListener("click", (ev) => browse(ev.currentTarget.dataset.parent || null));
+  $("browse-use").addEventListener("click", () => {
+    if (!browsePath) return;
+    $("browser").close();
+    $("folder").value = browsePath;
+    scan(browsePath);
+  });
   $("history-btn").addEventListener("click", () => { $("history").showModal(); loadHistory(); });
   $("history-close").addEventListener("click", () => $("history").close());
   $("quit-btn").addEventListener("click", async () => {

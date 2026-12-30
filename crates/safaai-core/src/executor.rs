@@ -19,6 +19,7 @@ use crate::models::{
     ActionKind, ApplyReport, CleanupPlan, ExecutionOptions, PurgeReport, QuarantineStrategy,
     StorageSnapshot, UndoReport, CROSS_DRIVE_VAULT_NAME, QUARANTINE_DIR_NAME,
 };
+use crate::policy::EffectivePolicy;
 use crate::safety::{
     disambiguate_destination, ensure_private_dir, is_reparse_or_symlink, path_is_within, path_key,
     resolves_within, validate_target_root,
@@ -28,7 +29,95 @@ const LOW_DISK_SPACE_THRESHOLD: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
 #[cfg(windows)]
 const MIN_EVACUATION_DRIVE_FREE: u64 = 15 * 1024 * 1024 * 1024; // 15 GiB
 
+/// Applies (or previews) a plan. Enforces this machine's IT policy (`policy.toml`), if installed:
+/// forbidden folders/actions are refused, options are tightened, and audit receipts are written.
 pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<ApplyReport> {
+    execute_plan_with_policy(plan, options, &EffectivePolicy::system()?)
+}
+
+/// Like [`execute_plan`] with an explicit policy (tests, tooling).
+pub fn execute_plan_with_policy(
+    plan: &CleanupPlan,
+    options: &ExecutionOptions,
+    policy: &EffectivePolicy,
+) -> Result<ApplyReport> {
+    policy.check_root(&plan.target_root)?;
+    let opts = policy.adjust_options(options);
+    let mut report = if policy.is_managed() {
+        let mut governed = plan.clone();
+        policy.filter_plan(&mut governed)?;
+        execute_plan_unpoliced(&governed, &opts)?
+    } else {
+        execute_plan_unpoliced(plan, &opts)?
+    };
+    if !opts.dry_run && report.actions_applied > 0 {
+        write_audit_receipts(
+            policy,
+            &report.target_root,
+            &report.run_id,
+            "apply",
+            &mut report.warnings,
+        );
+    }
+    Ok(report)
+}
+
+/// Copies the run's Cleanup Receipt into every policy `audit_dir` (best effort; failures become warnings).
+fn write_audit_receipts(
+    policy: &EffectivePolicy,
+    target_root: &Path,
+    run_id: &str,
+    event: &str,
+    warnings: &mut Vec<String>,
+) {
+    let dirs = policy.audit_dirs();
+    if dirs.is_empty() {
+        return;
+    }
+    let mut receipt = match crate::receipt::build_receipt(target_root, Some(run_id)) {
+        Ok(r) => r,
+        Err(e) => {
+            warnings.push(format!("Could not build the audit receipt: {e}"));
+            return;
+        }
+    };
+    let env_first = |keys: &[&str]| keys.iter().find_map(|k| std::env::var(k).ok());
+    receipt.machine = env_first(&["COMPUTERNAME", "HOSTNAME"]);
+    receipt.user = env_first(&["USERNAME", "USER"]);
+    let machine: String = receipt
+        .machine
+        .as_deref()
+        .unwrap_or("machine")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let Ok(body) = serde_json::to_vec_pretty(&receipt) else {
+        return;
+    };
+    for dir in dirs {
+        let name = format!("{machine}-{run_id}-{event}-{stamp}.json");
+        let tmp = dir.join(format!(".{name}.part"));
+        let result = fs::create_dir_all(&dir)
+            .and_then(|_| fs::write(&tmp, &body))
+            .and_then(|_| fs::rename(&tmp, dir.join(&name)));
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            warnings.push(format!(
+                "Could not write the audit receipt to '{}': {e}",
+                dir.display()
+            ));
+        }
+    }
+}
+
+fn execute_plan_unpoliced(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<ApplyReport> {
     let target_root = validate_target_root(&plan.target_root)?;
     let vol_profile = query_volume_profile(&target_root);
     let before_storage = capture_storage_snapshot(&target_root);
@@ -863,7 +952,32 @@ fn account_quarantine_kind(
     }
 }
 
+/// Restores a run. Enforces this machine's IT policy and writes an audit receipt when configured.
 pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<UndoReport> {
+    undo_run_with_policy(target_root, requested_run_id, &EffectivePolicy::system()?)
+}
+
+/// Like [`undo_run`] with an explicit policy (tests, tooling).
+pub fn undo_run_with_policy(
+    target_root: &Path,
+    requested_run_id: Option<&str>,
+    policy: &EffectivePolicy,
+) -> Result<UndoReport> {
+    policy.check_root(target_root)?;
+    let mut report = undo_run_unpoliced(target_root, requested_run_id)?;
+    if report.operations_restored > 0 {
+        write_audit_receipts(
+            policy,
+            &report.target_root,
+            &report.run_id,
+            "undo",
+            &mut report.warnings,
+        );
+    }
+    Ok(report)
+}
+
+fn undo_run_unpoliced(target_root: &Path, requested_run_id: Option<&str>) -> Result<UndoReport> {
     let abs_root = validate_target_root(target_root)?;
     let before_storage = capture_storage_snapshot(&abs_root);
     let journal = Journal::open_existing(&abs_root)?;
@@ -1224,6 +1338,13 @@ pub fn purge_expired_quarantine(
     override_older_than_days: Option<u64>,
     dry_run: bool,
 ) -> Result<PurgeReport> {
+    let policy = EffectivePolicy::system()?;
+    policy.check_root(target_root)?;
+    // Policy minimum retention also bounds a manual `--older-than` override.
+    let override_older_than_days = match (override_older_than_days, policy.min_retention_days()) {
+        (Some(days), Some(min)) => Some(days.max(min)),
+        (other, _) => other,
+    };
     let abs_root = validate_target_root(target_root)?;
     let journal = match Journal::open_existing(&abs_root) {
         Ok(j) => j,

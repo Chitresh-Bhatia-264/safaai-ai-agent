@@ -8,6 +8,8 @@ pub mod hasher;
 pub mod journal;
 pub mod models;
 pub mod planner;
+pub mod policy;
+pub mod receipt;
 pub mod safety;
 pub mod scanner;
 
@@ -24,8 +26,9 @@ pub use content_ai::peek_document_category;
 pub use demo::{seed_chaotic_downloads, DemoSeedSummary};
 pub use error::{Result, SafaaiError};
 pub use executor::{
-    capture_storage_snapshot, execute_plan, find_spacious_secondary_drive, load_last_root_hint,
-    purge_expired_quarantine, query_drive_space, undo_run,
+    capture_storage_snapshot, execute_plan, execute_plan_with_policy,
+    find_spacious_secondary_drive, load_last_root_hint, purge_expired_quarantine,
+    query_drive_space, undo_run, undo_run_with_policy,
 };
 pub use hasher::{
     find_exact_duplicates, find_exact_duplicates_detailed, hash_file_blake3, looks_like_copy_name,
@@ -39,5 +42,12 @@ pub use models::{
     UndoReport, DEFAULT_QUARANTINE_DAYS, DEFAULT_STALE_INSTALLER_DAYS, JOURNAL_FILE_NAME,
     QUARANTINE_DIR_NAME,
 };
-pub use planner::{build_cleanup_plan, canonical_installer_family, classify_loose_file};
+pub use planner::{
+    build_cleanup_plan, build_cleanup_plan_with_policy, canonical_installer_family,
+    classify_loose_file,
+};
+pub use policy::{EffectivePolicy, Policy};
+pub use receipt::{
+    build_receipt, render_markdown, verify_receipt_json, Integrity, Receipt, ReceiptCheck,
+};
 pub use scanner::scan_directory;

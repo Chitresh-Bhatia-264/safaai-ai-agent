@@ -15,6 +15,12 @@ pub enum SafaaiError {
     #[error("Refusing untrusted journal entry: {0}")]
     UntrustedJournal(String),
 
+    #[error("Blocked by your organization's Safaai policy: {0}")]
+    PolicyDenied(String),
+
+    #[error("Safaai policy file is invalid, so Safaai will not run until it is fixed: {0}")]
+    PolicyInvalid(String),
+
     #[error("No Safaai journal found in {0} — nothing to undo yet")]
     JournalNotFound(PathBuf),
 
