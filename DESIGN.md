@@ -1,6 +1,6 @@
-# Safaai (`v0.3.0`) — Systems Engineering Design Document
+# Safaai (`v0.4.0`) — Systems Engineering Design Document
 
-> **Status**: Implemented & Verified (`28/28` automated unit, adversarial, and randomized fuzz tests)  
+> **Status**: Implemented & Verified (`38` automated unit, adversarial, security, data-safety and randomized fuzz tests)  
 > **Crates**: `safaai-core` (engine library), `safaai-cli` (interactive wizard, styled CLI, and `ratatui` TUI)
 
 ---
@@ -82,6 +82,6 @@ Files with opaque identifiers (`10144.pdf`, `Document_009.docx`, `scan_8812.txt`
 
 ## 5. Verification & Threat Matrix
 
-All 28 automated tests (`cargo test --workspace`) run hermetically offline:
+All 38 automated tests (`cargo test --workspace`) run hermetically offline:
 - **Adversarial Filesystem Edge Cases (`edge_01`–`edge_18`)**: Unicode/Hinglish/emoji filenames, case-insensitive NTFS collisions (`Invoice.pdf` vs `invoice.pdf`), deceptive `"Copy of"` filenames with differing bytes, exact `8 KiB` / `64 KiB` chunk boundaries, read-only files, exclusive Win32 `share_mode(0)` locked handles, simulated mid-run power-loss recovery (`status = 'applying'`), PyInstaller `_internal` bundles, 10-cycle zero-bloat `Size on disk` verification, Content-Peek AI `/FlateDecode` PDF + `.docx` classification, and Win32 `K32GetProcessMemoryInfo` Peak RSS verification.
-- **Randomized Multi-Seed Fuzz Proof (`edge_19`)**: Generates 20 deterministic SplitMix64 random directory trees mixing all 6 action engines and asserts bit-for-bit tree equivalence (`tree_blake3(before) == tree_blake3(undo(apply(before)))`) on every seed.
+- **Randomized Multi-Seed Fuzz Proof (`edge_19`)**: Generates 30 deterministic SplitMix64 random directory trees mixing all 6 action engines and asserts bit-for-bit tree equivalence (`tree_blake3(before) == tree_blake3(undo(apply(before)))`) on every seed.

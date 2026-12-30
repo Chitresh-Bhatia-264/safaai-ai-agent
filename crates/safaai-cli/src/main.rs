@@ -33,6 +33,11 @@ struct Cli {
     #[arg(long, global = true)]
     no_color: bool,
 
+    /// Allow file-changing commands while running as Administrator / root (not recommended:
+    /// elevation lets mistakes reach other users' files and system locations)
+    #[arg(long, global = true)]
+    allow_elevated: bool,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -66,7 +71,8 @@ enum Commands {
         #[arg(long)]
         apply: bool,
 
-        /// Immediately increase free space on target drive (auto-evacuates low-space drives or uses OS Recycle Bin)
+        /// Move clutter off this drive when a spacious second drive exists; otherwise send it to the OS
+        /// Recycle Bin (space is freed once the Recycle Bin is emptied; `undo` can restore until then)
         #[arg(long)]
         free_space: bool,
 
@@ -211,7 +217,26 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Commands that can move, compress, restore or trash files.
+fn changes_files(command: Option<&Commands>) -> bool {
+    match command {
+        None => true, // interactive wizard can apply
+        Some(Commands::Tui { .. }) | Some(Commands::Undo { .. }) => true,
+        Some(Commands::Clean { apply, .. }) | Some(Commands::Purge { apply, .. }) => *apply,
+        _ => false,
+    }
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if changes_files(cli.command.as_ref())
+        && !cli.allow_elevated
+        && safaai_core::safety::is_elevated()
+    {
+        return Err("Refusing to change files while running as Administrator / root. \
+             Re-run from a normal (non-elevated) terminal, or pass --allow-elevated if this is intentional."
+            .into());
+    }
+
     let Some(command) = cli.command else {
         return wizard::run_interactive_wizard();
     };
@@ -473,6 +498,23 @@ mod tests {
 
         let parsed = Cli::try_parse_from(["safaai", "tui", "./demo-downloads"]).unwrap();
         assert!(matches!(parsed.command, Some(Commands::Tui { .. })));
+
+        // Elevation guard only applies to commands that can change files.
+        let changes =
+            |args: &[&str]| changes_files(Cli::try_parse_from(args).unwrap().command.as_ref());
+        assert!(changes(&["safaai"]));
+        assert!(changes(&["safaai", "tui", "x"]));
+        assert!(changes(&["safaai", "undo", "x"]));
+        assert!(changes(&["safaai", "clean", "x", "--apply"]));
+        assert!(!changes(&["safaai", "clean", "x"]));
+        assert!(!changes(&["safaai", "scan", "x"]));
+        assert!(!changes(&["safaai", "purge", "x"]));
+        assert!(changes(&["safaai", "purge", "x", "--apply"]));
+        assert!(
+            Cli::try_parse_from(["safaai", "--allow-elevated", "undo"])
+                .unwrap()
+                .allow_elevated
+        );
 
         let parsed_clean = Cli::try_parse_from(["safaai", "clean", "./demo-downloads"]).unwrap();
         match parsed_clean.command {

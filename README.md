@@ -1,4 +1,4 @@
-#  Safaai (`safaai` v0.3.0)
+#  Safaai (`safaai` v0.4.0)
 
 > **"Laptop ki safai karne wala local AI agent"** — A 100% local, zero-cloud, safe-by-design **Disk-Space Reclamation & Folder Intelligence Engine** in pure Rust (`CLI Wizard` + full-screen `ratatui` TUI) with transactional **1-Click SQLite WAL Undo**.
 
@@ -18,7 +18,7 @@ Most cleanup utilities solve only half the problem:
 | **CompactGUI** (Windows) | No | Yes (`WOF LZX`) | No | No | No |
 | **kondo / npkill** | No | Dev caches only | No | No | No |
 | **LlamaFS / Organizers** | No | **0 MB freed** | No | Cloud / LLM | Fragile |
-| **◆ Safaai (`v0.3.0`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
+| **◆ Safaai (`v0.4.0`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
 
 See [DESIGN.md](./DESIGN.md) for the full systems architecture, threat model, and kernel/filesystem trade-offs.
 
@@ -76,10 +76,15 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 ## Safety Guarantees
 
 - **Dry-Run by Default**: `safaai scan` and `safaai clean` never touch disk unless `--apply` (or interactive confirmation) is given.
+- **Only the Folder You Chose**: OS, Program Files, AppData, `/usr`, `/etc`, … are refused by prefix *and* by real path (symlinks/junctions can't sneak around it), and every action and undo entry must stay inside your folder.
+- **Tamper-Proof Undo**: Journals live in per-user app data, never inside the folder; undo refuses entries that point anywhere else and won't restore a quarantined copy whose BLAKE3 no longer matches.
+- **Private Quarantine**: Vault folders are locked to your account (owner-only ACL on Windows, `0700` on Unix). File-changing commands refuse to run as Administrator/root unless you pass `--allow-elevated`.
 - **Zero In-Folder Metadata Bloat**: All SQLite WAL journals and 30-day quarantine vaults live out-of-band (`%LOCALAPPDATA%\Safaai\` / `<Drive>:\.safaai_vault\`), so your folder's Explorer `Size on disk` never grows across repeated cycles.
 - **Cross-Drive Low-Space Evacuation**: When a target drive has `< 10 GiB` free (e.g. `C:\`) and a secondary fixed drive has `>= 15 GiB` free (e.g. `E:\`), Safaai evacuates quarantined items across volumes with `BLAKE3` verification—freeing `C:\` space immediately while keeping **1-Click Undo** intact.
 - **Cloud, Symlink & Lock Shield**: Never follows symlinks/junctions; skips OneDrive/iCloud dehydrated placeholders (`RECALL_ON_DATA_ACCESS`), `.crdownload`/Office lock files, nested Git/Rust/Node projects, and exclusives locks without aborting the batch.
-- **Mathematically Fuzz-Tested Undo (`28/28` tests)**: Verified across 19 adversarial filesystem tests + a 30-seed randomized tree fuzzer asserting `tree_blake3(before) == tree_blake3(undo(apply(before)))`.
+- **Honest Recycle Bin Mode**: On single-drive PCs `--free-space` sends clutter to the OS Recycle Bin. That bin lives on the same drive, so Safaai tells you to empty it to actually free the space — and `safaai undo` can restore those items until you do (Windows & Linux).
+- **Content-Verified Zip Twins**: A `.zip` is only treated as redundant when *every* entry already exists beside it with the same size and CRC32.
+- **Fuzz- & Attack-Tested Undo (`38` tests)**: 19 adversarial filesystem tests, a 30-seed randomized tree fuzzer asserting `tree_blake3(before) == tree_blake3(undo(apply(before)))`, plus security and data-safety regression suites (planted journals, junction bypasses, tampered quarantine, partial zip twins, Recycle Bin undo).
 
 ---
 
@@ -87,7 +92,7 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 
 Grab **`safaai.exe`** (Windows x64), **`safaai-macos-arm64.tar.gz`**, or **`safaai-linux-x86_64.tar.gz`** directly from [**GitHub Releases**](https://github.com/Chitresh-Bhatia-264/safaai-ai-agent/releases/latest):
 
-1. Download **`safaai.exe`** (checksums in `SHA256SUMS.txt`).
+1. Download **`safaai.exe`** (checksums in `SHA256SUMS.txt`; verify provenance with `gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent`).
 2. Run `safaai.exe` in Windows CMD / Terminal -> press **`1`** to preview/clean or **`3`** to benchmark any folder.
    *(Note: Because open-source binaries are not EV code-signed, Windows SmartScreen may show a first-run notice — click **More info -> Run anyway**.)*
 
@@ -115,10 +120,11 @@ safaai clean .\demo-downloads
 :: 3. Launch Full-Screen Interactive Terminal UI (Space to toggle, 'a' to Apply, 'u' to Undo)
 safaai tui .\demo-downloads
 
-:: 4. Apply Plan & Free Disk Space Immediately
+:: 4. Apply Plan & Free Disk Space (moves clutter to a spacious 2nd drive if C:\ is low,
+::    otherwise to the Recycle Bin: empty it to reclaim the space)
 safaai clean .\demo-downloads --apply --free-space
 
-:: 5. 1-Command Byte-for-Byte Undo (restores & decompresses every file)
+:: 5. 1-Command Byte-for-Byte Undo (restores, decompresses & pulls items back from the Recycle Bin)
 safaai undo .\demo-downloads
 
 :: 6. Run Read-Only Multi-Pass Benchmark (+ optional GitHub Markdown table)
@@ -140,12 +146,22 @@ safaai bench .\demo-downloads --iterations 7 --markdown
 
 ---
 
+## Security & Enterprise Deployment
+
+- [`SECURITY.md`](./SECURITY.md) — security model and private vulnerability reporting.
+- [`docs/ENTERPRISE.md`](./docs/ENTERPRISE.md) — verification, EDR allow-listing, privileges, data handling and recovery for IT teams.
+- [`CHANGELOG.md`](./CHANGELOG.md) — release notes.
+
+Every release ships SHA-256 checksums, a CycloneDX SBOM and GitHub build-provenance attestations; CI enforces `cargo-deny` (RustSec advisories, licenses, sources) and SHA-pinned actions.
+
+---
+
 ## Build & Verify From Source
 
 ```bat
-cargo test --workspace
+cargo test --workspace --locked
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build --release
+cargo build --release --locked
 ```
 
 ## License

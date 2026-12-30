@@ -650,7 +650,10 @@ pub fn render_storage_diff_card(report: &ApplyReport) {
             lines.push(format!(
                 "{:<16} {}",
                 style("Space Mode").dim(),
-                style("Immediate Disk Freeing (sent clutter to OS Recycle Bin)").green()
+                style(
+                    "Sent to OS Recycle Bin (empty it to free the space; `safaai undo` restores)"
+                )
+                .yellow()
             ));
         } else if report.after_storage.quarantine_bytes > 0 {
             lines.push(format!(

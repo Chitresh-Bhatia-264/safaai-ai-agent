@@ -176,12 +176,12 @@ pub fn inspect_folder_flow(
             style(plan.target_root.display()).white().bold()
         );
         println!(
-            "    {}  Apply & Free Disk Space Immediately  {}",
+            "    {}  Apply & Free Disk Space  {}",
             style("[1]").green().bold(),
             style(if has_evac_drive {
-                "(evacuates low-space quarantine to spacious drive + lossless compact + 1-Click Undo!)"
+                "(moves clutter to your spacious drive + lossless compact; 1-Click Undo)"
             } else {
-                "(sends clutter to Recycle Bin + lossless compact -> immediate free disk space!)"
+                "(sends clutter to Recycle Bin + lossless compact; empty the Recycle Bin to free the space; Undo restores)"
             })
             .dim()
         );

@@ -7,16 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v0.3.0)"
-        required: false
-        default: "v0.3.0"
+        description: "Existing release tag to (re)publish, e.g. v0.4.0"
+        required: true
 
 env:
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
+# Least privilege by default; only the publish job may write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -37,18 +38,43 @@ jobs:
             archive_name: safaai-macos-arm64.tar.gz
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97.1"
 
-      - name: Cache Cargo registry & build
-        uses: Swatinem/rust-cache@v2
+      # No build cache in release jobs: binaries are always built from a clean state so a poisoned
+      # cache from a PR run can never reach shipped artifacts.
+
+      - name: Run tests before shipping
+        run: cargo test --workspace --locked
 
       - name: Build optimized release binary
         run: cargo build --release --locked -p safaai-cli
+
+      # Optional Authenticode signing. Add the repository secrets WINDOWS_SIGNING_CERT_BASE64 (base64 .pfx)
+      # and WINDOWS_SIGNING_CERT_PASSWORD to enable it; without them this step is skipped.
+      - name: Sign safaai.exe (Authenticode)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_SIGNING_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if (-not $env:CERT_B64) { Write-Host "No signing certificate configured; skipping."; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD `
+            /tr http://timestamp.digicert.com /td SHA256 target/release/safaai.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          Remove-Item $pfx -Force
 
       - name: Package release assets (Windows)
         if: runner.os == 'Windows'
@@ -56,34 +82,64 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/safaai.exe dist/safaai.exe
-          Compress-Archive -Path target/release/safaai.exe, README.md, LICENSE -DestinationPath "dist/${{ matrix.archive_name }}" -Force
+          Compress-Archive -Path target/release/safaai.exe, README.md, LICENSE, SECURITY.md -DestinationPath "dist/${{ matrix.archive_name }}" -Force
 
       - name: Package release assets (Linux & macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist stage
-          cp target/release/safaai README.md LICENSE stage/
+          cp target/release/safaai README.md LICENSE SECURITY.md stage/
           chmod +x stage/safaai
-          tar -C stage -czf "dist/${{ matrix.archive_name }}" safaai README.md LICENSE
+          tar -C stage -czf "dist/${{ matrix.archive_name }}" safaai README.md LICENSE SECURITY.md
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: assets-${{ matrix.target_label }}
           path: dist/*
           if-no-files-found: error
 
+  sbom:
+    name: Software Bill of Materials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Generate CycloneDX SBOM
+        shell: bash
+        run: |
+          cargo cyclonedx --format json --all
+          mkdir -p sbom
+          find crates -name '*.cdx.json' -exec cp {} sbom/ \;
+          ls -l sbom
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: sbom/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, sbom]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # create the release
+      id-token: write # sign build-provenance attestations (Sigstore)
+      attestations: write # store attestations on GitHub
 
     steps:
-      - name: Download all platform binaries
-        uses: actions/download-artifact@v4
+      - name: Download all platform binaries & SBOM
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -95,16 +151,27 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release & upload safaai.exe
-        uses: softprops/action-gh-release@v2
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.3.0' }}
-          name: "Safaai ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.3.0' }}"
+          subject-path: "dist/*"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Safaai ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
           body: |
-            ### 1-Click Download (No Rust Required)
-            - **Windows (x64)**: Download **`safaai.exe`** directly below (or `safaai-windows-x86_64.zip`) and run `safaai.exe` in CMD / Windows Terminal.
-              - *Note: As an open-source unsigned binary, Windows Defender SmartScreen may show an "Unrecognized app" prompt on first launch — click **More info -> Run anyway** (verify integrity anytime against `SHA256SUMS.txt`).*
+            ### Download (no Rust required)
+            - **Windows (x64)**: `safaai.exe` (or `safaai-windows-x86_64.zip`). Run it from CMD / Windows Terminal.
             - **macOS (Apple Silicon)**: `tar -xzf safaai-macos-arm64.tar.gz && ./safaai`
             - **Linux (x86_64)**: `tar -xzf safaai-linux-x86_64.tar.gz && ./safaai`
+
+            ### Verify what you downloaded
+            - Checksums: `SHA256SUMS.txt`
+            - Build provenance: `gh attestation verify <file> --repo ${{ github.repository }}`
+            - Software Bill of Materials (CycloneDX): `*.cdx.json`
+
+            See `SECURITY.md` and `docs/ENTERPRISE.md` for deployment guidance.
           files: dist/*

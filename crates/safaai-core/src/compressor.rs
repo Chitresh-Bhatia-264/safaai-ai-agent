@@ -484,6 +484,8 @@ pub fn compress_file_verified_zip(
         }
         let mut finished = zw.finish().map_err(|e| io::Error::other(e.to_string()))?;
         finished.flush()?;
+        // Durability: the archive must be on stable storage before the caller deletes the original.
+        finished.sync_all()?;
     }
 
     let orig_blake3 = orig_hasher.finalize().to_hex().to_string();
@@ -561,6 +563,7 @@ pub fn decompress_verified_zip(
         written += n as u64;
     }
     out.flush()?;
+    out.sync_all()?;
     drop(out);
     drop(zf);
     drop(archive);
@@ -581,63 +584,106 @@ pub fn decompress_verified_zip(
     Ok(written)
 }
 
+/// Archives with more entries than this are never treated as redundant (bounded work, no CD bombs).
+const TWIN_MAX_ENTRIES: usize = 4096;
+/// Upper bound on extracted bytes re-read to verify CRC32s for one archive.
+const TWIN_MAX_VERIFY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// A file entry from the archive's central directory: safe relative path, size and CRC32.
+struct TwinEntry {
+    rel: PathBuf,
+    size: u64,
+    crc32: u32,
+}
+
+/// Returns the extracted folder only if EVERY file in `zip_path` already exists beside it with the exact
+/// same size AND CRC32 — i.e. deleting the archive cannot lose a single byte. Archives with unsafe entry
+/// names (absolute, drive-qualified, `..`), symlinks, or more than [`TWIN_MAX_ENTRIES`] entries are never
+/// considered redundant. Previously only the *names* of a few entries were checked, so a `backup.zip`
+/// holding older, unique data next to a `backup/` folder was wrongly quarantined.
 pub fn detect_extracted_archive_twin(zip_path: &Path) -> Option<PathBuf> {
     let parent = zip_path.parent()?;
     let stem = zip_path.file_stem()?.to_str()?;
 
     let f = File::open(zip_path).ok()?;
     let mut archive = ZipArchive::new(f).ok()?;
-    if archive.is_empty() {
+    if archive.is_empty() || archive.len() > TWIN_MAX_ENTRIES {
         return None;
     }
 
-    let mut sample_entries = Vec::new();
-    for i in 0..archive.len().min(20) {
-        if let Ok(entry) = archive.by_index_raw(i) {
-            if !entry.is_dir() {
-                let norm = entry.name().replace('\\', "/");
-                sample_entries.push(norm);
-                if sample_entries.len() >= 8 {
-                    break;
-                }
-            }
+    let mut entries = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).ok()?;
+        if entry.is_symlink() {
+            return None;
         }
+        // `enclosed_name` rejects absolute paths, drive prefixes and `..` traversal.
+        let rel = entry.enclosed_name()?;
+        if entry.is_dir() {
+            continue;
+        }
+        entries.push(TwinEntry {
+            rel,
+            size: entry.size(),
+            crc32: entry.crc32(),
+        });
     }
-
-    if sample_entries.is_empty() {
+    if entries.is_empty() {
         return None;
     }
 
+    // Layout A: `report.zip` extracted into `report/` (entries relative to the sibling folder).
     let sibling_dir = parent.join(stem);
-    if sibling_dir.is_dir() && entries_exist_under(&sibling_dir, &sample_entries) {
+    if sibling_dir.is_dir() && extracted_copy_matches(&sibling_dir, &entries) {
         return Some(sibling_dir);
     }
 
-    if let Some((first_seg, _)) = sample_entries[0].split_once('/') {
-        if !first_seg.is_empty() && !first_seg.contains("..") {
-            let inner_dir = parent.join(first_seg);
-            if inner_dir.is_dir() && entries_exist_under(parent, &sample_entries) {
-                return Some(inner_dir);
-            }
+    // Layout B: every entry lives under one top-level folder that was extracted next to the zip.
+    let first_top = entries[0].rel.components().next()?.as_os_str().to_owned();
+    let single_top = entries.iter().all(|e| {
+        e.rel.components().count() > 1
+            && e.rel.components().next().map(|c| c.as_os_str()) == Some(first_top.as_os_str())
+    });
+    if single_top {
+        let inner_dir = parent.join(&first_top);
+        if inner_dir.is_dir() && extracted_copy_matches(parent, &entries) {
+            return Some(inner_dir);
         }
     }
 
     None
 }
 
-fn entries_exist_under(base: &Path, rel_entries: &[String]) -> bool {
-    let mut checked = 0usize;
-    let mut matched = 0usize;
-
-    for rel in rel_entries.iter().take(6) {
-        if rel.contains("..") {
-            continue;
+/// Two passes: cheap metadata (existence, regular file, exact size) for all entries, then CRC32 of the
+/// on-disk bytes. Any mismatch or over-budget archive means "not a redundant twin".
+fn extracted_copy_matches(base: &Path, entries: &[TwinEntry]) -> bool {
+    let mut total = 0u64;
+    for e in entries {
+        let Ok(meta) = fs::symlink_metadata(base.join(&e.rel)) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() != e.size {
+            return false;
         }
-        checked += 1;
-        if base.join(rel).exists() {
-            matched += 1;
+        total = total.saturating_add(e.size);
+        if total > TWIN_MAX_VERIFY_BYTES {
+            return false;
         }
     }
 
-    checked > 0 && matched * 2 >= checked.max(1)
+    let mut buf = vec![0u8; STREAM_CHUNK];
+    entries.iter().all(|e| {
+        let Ok(mut f) = File::open(base.join(&e.rel)) else {
+            return false;
+        };
+        let mut hasher = crc32fast::Hasher::new();
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return false,
+            }
+        }
+        hasher.finalize() == e.crc32
+    })
 }

@@ -1,0 +1,40 @@
+# cargo-deny policy (https://embarkstudios.github.io/cargo-deny/) — enforced in CI on every push and PR.
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on any RustSec vulnerability or yanked crate; flag unmaintained crates we depend on directly.
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# Permissive licenses only (safe to redistribute inside enterprise software).
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# Only crates.io: no git or alternate registries can sneak into the build.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
