@@ -112,7 +112,7 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 - **Cloud, Symlink & Lock Shield**: Never follows symlinks/junctions; skips OneDrive/iCloud dehydrated placeholders (`RECALL_ON_DATA_ACCESS`), `.crdownload`/Office lock files, nested Git/Rust/Node projects, and exclusives locks without aborting the batch.
 - **Honest Recycle Bin Mode**: On single-drive PCs `--free-space` sends clutter to the OS Recycle Bin. That bin lives on the same drive, so Safaai tells you to empty it to actually free the space — and `safaai undo` can restore those items until you do (Windows & Linux).
 - **Content-Verified Zip Twins**: A `.zip` is only treated as redundant when *every* entry already exists beside it with the same size and CRC32.
-- **Fuzz- & Attack-Tested Undo (`38` tests)**: 19 adversarial filesystem tests, a 30-seed randomized tree fuzzer asserting `tree_blake3(before) == tree_blake3(undo(apply(before)))`, plus security and data-safety regression suites (planted journals, junction bypasses, tampered quarantine, partial zip twins, Recycle Bin undo).
+- **Fuzz- & Attack-Tested Undo (`52` tests)**: 19 adversarial filesystem tests, a 30-seed randomized tree fuzzer asserting `tree_blake3(before) == tree_blake3(undo(apply(before)))`, plus security, data-safety, receipt and IT-policy regression suites (planted journals, junction bypasses, tampered quarantine, partial zip twins, Recycle Bin undo).
 
 ---
 

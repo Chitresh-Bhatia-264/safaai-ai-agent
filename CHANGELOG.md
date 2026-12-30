@@ -3,7 +3,7 @@
 All notable changes to Safaai are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] — Unreleased
+## [0.4.0] — 2026-12-31
 
 Security & data-safety release. **Upgrading from 0.3.x is strongly recommended.**
 
