@@ -33,5 +33,9 @@ rusqlite = { workspace = true }
 [target.'cfg(not(windows))'.dependencies]
 rusqlite = { workspace = true, features = ["bundled"] }
 
+# `geteuid()` for verifying quarantine vault ownership before trusting it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true

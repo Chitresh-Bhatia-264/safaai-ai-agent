@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Result, SafaaiError};
-use crate::models::QUARANTINE_DIR_NAME;
+use crate::models::{CROSS_DRIVE_VAULT_NAME, QUARANTINE_DIR_NAME, VAULT_DIR_NAME};
 
 const PROTECTED_DIR_NAMES: &[&str] = &[
     QUARANTINE_DIR_NAME,
@@ -43,81 +44,484 @@ const TRANSIENT_EXTENSIONS: &[&str] = &[
     "lock",
 ];
 
-/// Validates that `root` exists, is a directory, and is not a critical OS or drive root.
-/// Uses `std::path::absolute` so Windows paths remain standard Win32 paths (compatible with OS Recycle Bin APIs).
+/// Unix/macOS locations that may only be cleaned *below* (never the directory itself).
+const UNIX_PROTECTED_EXACT: &[&str] = &[
+    "/home",
+    "/users",
+    "/media",
+    "/mnt",
+    "/volumes",
+    "/tmp",
+    "/private",
+    "/private/tmp",
+];
+
+/// Unix/macOS OS trees: the directory AND everything beneath it is refused.
+const UNIX_PROTECTED_TREES: &[&str] = &[
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/etc",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/run",
+    "/opt",
+    "/snap",
+    "/srv",
+    "/root",
+    "/var",
+    "/system",
+    "/library",
+    "/applications",
+    "/cores",
+    "/private/etc",
+    "/private/var",
+];
+
+/// Per-user scratch areas inside protected trees that remain cleanable (e.g. macOS `$TMPDIR`).
+const UNIX_TREE_EXCEPTIONS: &[&str] = &[
+    "/var/folders",
+    "/private/var/folders",
+    "/var/tmp",
+    "/private/var/tmp",
+];
+
+/// Windows trees (relative to any drive letter) where the directory AND everything beneath it is refused.
+const WIN_PROTECTED_TREES: &[&str] = &[
+    "/windows",
+    "/windows.old",
+    "/program files",
+    "/program files (x86)",
+    "/programdata",
+    "/$recycle.bin",
+    "/system volume information",
+    "/recovery",
+    "/boot",
+    "/efi",
+    "/config.msi",
+    "/msocache",
+    "/perflogs",
+    "/$windows.~bt",
+    "/$windows.~ws",
+    "/users/default",
+    "/users/default user",
+    "/users/all users",
+];
+
+/// Validates that `root` exists, is a real directory (not itself a symlink / junction), and that
+/// neither its absolute path NOR its fully resolved real path lies inside a critical OS tree.
+///
+/// The real-path check defeats junction/symlink tricks such as `D:\link -> C:\Windows` followed by
+/// `safaai clean D:\link\System32`. Returns the absolute (non-verbatim) path so Windows Recycle Bin
+/// APIs and existing journals keep working unchanged.
 pub fn validate_target_root(root: &Path) -> Result<PathBuf> {
-    if !root.exists() || !root.is_dir() {
+    let abs = std::path::absolute(root)?;
+    let Ok(meta) = fs::symlink_metadata(&abs) else {
+        return Err(SafaaiError::InvalidRoot(root.to_path_buf()));
+    };
+
+    // `is_symlink()` is true for symlinks AND NTFS junctions / mount points, but not for
+    // OneDrive cloud-file reparse points, so synced folders remain usable as targets.
+    if meta.file_type().is_symlink() {
+        return Err(SafaaiError::SymlinkRoot(abs));
+    }
+    if !meta.is_dir() {
         return Err(SafaaiError::InvalidRoot(root.to_path_buf()));
     }
-
-    let abs = std::path::absolute(root)?;
     if is_protected_system_root(&abs) {
         return Err(SafaaiError::ProtectedSystemRoot(abs));
+    }
+
+    if let Ok(real) = fs::canonicalize(&abs) {
+        let real = strip_verbatim(&real);
+        if is_protected_system_root(&real) {
+            return Err(SafaaiError::ProtectedSystemRoot(real));
+        }
     }
 
     Ok(abs)
 }
 
+/// Returns `true` when `abs_path` is a filesystem root, a bare home/users directory, Safaai's own
+/// quarantine storage, or anywhere inside an operating-system / installed-software tree.
+/// Matching is case-insensitive and prefix-based (`C:\Program Files\Git\usr\bin` is refused).
 pub fn is_protected_system_root(abs_path: &Path) -> bool {
-    // Filesystem root (e.g. `/` or `C:\`)
-    if abs_path.parent().is_none() {
+    let path = strip_verbatim(abs_path);
+
+    // Filesystem root (e.g. `/`, `C:\`, `\\server\share`)
+    if path.parent().is_none() {
         return true;
     }
 
-    // Refuse cleaning the bare user home root directly (e.g., `C:\Users\Alice` or `/home/alice`),
-    // while allowing subfolders like `C:\Users\Alice\Downloads`.
+    // Never scan Safaai's own quarantine / vault storage.
+    if path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+        name == QUARANTINE_DIR_NAME || name == VAULT_DIR_NAME || name == CROSS_DRIVE_VAULT_NAME
+    }) {
+        return true;
+    }
+
+    let norm = normalize_lower(&path);
+
+    // Bare user home (e.g. `C:\Users\Alice`, `/home/alice`) plus per-user application data trees
+    // (`AppData`, macOS `~/Library`), while still allowing `~/Downloads`, `~/Desktop`, ...
     for env_key in ["USERPROFILE", "HOME"] {
-        if let Ok(home) = std::env::var(env_key) {
-            if let Ok(abs_home) = std::path::absolute(Path::new(&home)) {
-                if paths_equal_ci(abs_path, &abs_home) {
-                    return true;
-                }
+        let Ok(home) = std::env::var(env_key) else {
+            continue;
+        };
+        if home.trim().is_empty() {
+            continue;
+        }
+        let abs_home =
+            std::path::absolute(Path::new(&home)).unwrap_or_else(|_| PathBuf::from(&home));
+        let home_norm = normalize_lower(&abs_home);
+        if norm == home_norm {
+            return true;
+        }
+        for sub in ["appdata", "library"] {
+            if is_same_or_under(&norm, &format!("{home_norm}/{sub}"))
+                && !is_under_user_temp(&norm, &home_norm)
+            {
+                return true;
             }
         }
     }
 
-    let normalized = abs_path.to_string_lossy().replace('\\', "/").to_lowercase();
-    let trimmed = normalized.trim_end_matches('/');
+    // Windows install locations taken from the environment (covers non-`C:` system drives).
+    for env_key in [
+        "SystemRoot",
+        "windir",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "CommonProgramFiles",
+    ] {
+        if let Ok(val) = std::env::var(env_key) {
+            if !val.trim().is_empty() && is_same_or_under(&norm, &normalize_lower(Path::new(&val)))
+            {
+                return true;
+            }
+        }
+    }
 
-    let forbidden_exact = [
-        "/bin",
-        "/sbin",
-        "/usr",
-        "/etc",
-        "/var",
-        "/lib",
-        "/system",
-        "/applications",
-        "/users",
-        "/home",
-    ];
-    if forbidden_exact.contains(&trimmed) {
+    if UNIX_PROTECTED_EXACT.contains(&norm.as_str()) {
+        return true;
+    }
+    if UNIX_PROTECTED_TREES
+        .iter()
+        .any(|tree| is_same_or_under(&norm, tree))
+        && !UNIX_TREE_EXCEPTIONS
+            .iter()
+            .any(|ok| norm.starts_with(&format!("{ok}/")))
+    {
         return true;
     }
 
-    // Windows critical system trees (e.g., C:/Windows, C:/Program Files)
-    trimmed.split_once(':').is_some_and(|(_, after_drive)| {
-        let win_forbidden = [
-            "",
-            "/windows",
-            "/program files",
-            "/program files (x86)",
-            "/programdata",
-            "/users",
-        ];
-        win_forbidden.contains(&after_drive)
-    })
+    // Windows drive-relative system trees (any drive letter)
+    if let Some((drive, after_drive)) = norm.split_once(':') {
+        if drive.len() == 1 {
+            if matches!(after_drive, "" | "/users" | "/users/public") {
+                return true;
+            }
+            if WIN_PROTECTED_TREES
+                .iter()
+                .any(|tree| is_same_or_under(after_drive, tree))
+            {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
+/// Strips Windows verbatim prefixes produced by `fs::canonicalize` (`\\?\C:\x` -> `C:\x`,
+/// `\\?\UNC\srv\share` -> `\\srv\share`). Other paths are returned unchanged.
+pub fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p.to_path_buf()
+}
+
+/// Lowercased, forward-slash, no-trailing-slash form used for conservative protection matching.
+fn normalize_lower(p: &Path) -> String {
+    strip_verbatim(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Platform-correct comparison key: case-insensitive on Windows, exact on Unix.
+fn normalize_key(p: &Path) -> String {
+    #[cfg(windows)]
+    {
+        normalize_lower(p)
+    }
+    #[cfg(not(windows))]
+    {
+        strip_verbatim(p)
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string()
+    }
+}
+
+/// Subfolders of the per-user temp directory (e.g. `%LOCALAPPDATA%\Temp\extract-123`) stay cleanable
+/// even though the rest of `AppData` is refused.
+fn is_under_user_temp(norm: &str, home_norm: &str) -> bool {
+    let mut temps = vec![format!("{home_norm}/appdata/local/temp")];
+    let tmp = std::env::temp_dir();
+    temps.push(normalize_lower(&tmp));
+    if let Ok(real) = fs::canonicalize(&tmp) {
+        temps.push(normalize_lower(&real));
+    }
+    temps
+        .iter()
+        .any(|t| !t.is_empty() && norm.starts_with(&format!("{t}/")))
+}
+
+fn is_same_or_under(norm: &str, base: &str) -> bool {
+    !base.is_empty() && (norm == base || norm.starts_with(&format!("{base}/")))
+}
+
+/// Lexical containment: `child` equals `base` or lies beneath it, and contains no `..` / `.` components.
+/// Used to reject journal entries that point outside the folder or quarantine they belong to.
+pub fn path_is_within(child: &Path, base: &Path) -> bool {
+    if child
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    is_same_or_under(&normalize_key(child), &normalize_key(base))
+}
+
+/// Real-path containment: resolves the deepest existing ancestor of `path` (following any
+/// symlinks / junctions) and checks that it is still inside the real path of `base`.
+/// Combined with [`path_is_within`] this blocks junction-redirect tricks inside a target folder.
+pub fn resolves_within(path: &Path, base: &Path) -> bool {
+    let Ok(base_real) = fs::canonicalize(base) else {
+        return false;
+    };
+    let mut cursor = Some(path);
+    while let Some(p) = cursor {
+        if fs::symlink_metadata(p).is_ok() {
+            return fs::canonicalize(p)
+                .map(|real| path_is_within(&strip_verbatim(&real), &strip_verbatim(&base_real)))
+                .unwrap_or(false);
+        }
+        cursor = p.parent();
+    }
+    false
+}
+
+/// Creates `dir` if needed and restricts it to the current user (plus SYSTEM and Administrators
+/// on Windows; mode `0700` on Unix). Fails — so callers can fall back to private per-user storage —
+/// if `dir` is a symlink/junction, is not a directory, is owned by another user, or cannot be locked down.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+
+    let meta = fs::symlink_metadata(dir)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "'{}' is a symlink/junction or not a directory; refusing to use it as a vault",
+                dir.display()
+            ),
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("'{}' is owned by another user", dir.display()),
+            ));
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+
+    #[cfg(windows)]
+    {
+        restrict_dir_to_current_user(dir)?;
+    }
+
+    Ok(())
+}
+
+/// Applies a protected (non-inherited) DACL granting Full Control only to the current user,
+/// SYSTEM and BUILTIN\Administrators, and limiting the object owner to READ_CONTROL so a
+/// pre-created vault owned by another account cannot be re-opened by that account.
+/// Inheritable ACEs propagate to existing children, closing any previously exposed vault.
 #[cfg(windows)]
-fn paths_equal_ci(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
-}
+fn restrict_dir_to_current_user(dir: &Path) -> io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
 
-#[cfg(not(windows))]
-fn paths_equal_ci(a: &Path, b: &Path) -> bool {
-    a == b
+    type Handle = *mut c_void;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: Handle, desired_access: u32, token: *mut Handle) -> i32;
+        fn GetTokenInformation(
+            token: Handle,
+            class: u32,
+            info: *mut c_void,
+            info_len: u32,
+            return_len: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl: *const u16,
+            revision: u32,
+            sd: *mut *mut c_void,
+            sd_len: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            sd: *mut c_void,
+            present: *mut i32,
+            dacl: *mut *mut c_void,
+            defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            object_name: *const u16,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: u32 = 1;
+    const SDDL_REVISION_1: u32 = 1;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+
+    // SAFETY: every pointer passed below is either a live local buffer sized as the API requires
+    // or an out-parameter written by the API; all LocalAlloc'd results are released with LocalFree.
+    unsafe {
+        let mut token: Handle = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut needed = 0u32;
+        GetTokenInformation(token, TOKEN_USER_CLASS, null_mut(), 0, &mut needed);
+        // u64 backing store keeps the TOKEN_USER (which starts with a pointer) correctly aligned.
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_USER_CLASS,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 8) as u32,
+            &mut needed,
+        );
+        let token_err = io::Error::last_os_error();
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(token_err);
+        }
+
+        // TOKEN_USER { User: SID_AND_ATTRIBUTES { Sid: PSID, Attributes: u32 } }
+        let user_sid = *(buf.as_ptr() as *const *mut c_void);
+        let mut sid_wide: *mut u16 = null_mut();
+        if ConvertSidToStringSidW(user_sid, &mut sid_wide) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0usize;
+        while *sid_wide.add(len) != 0 {
+            len += 1;
+        }
+        let sid_string = String::from_utf16_lossy(std::slice::from_raw_parts(sid_wide, len));
+        LocalFree(sid_wide.cast());
+
+        let sddl = format!(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid_string})(A;OICI;RC;;;OW)"
+        );
+        let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd: *mut c_void = null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut present = 0i32;
+        let mut defaulted = 0i32;
+        let mut dacl: *mut c_void = null_mut();
+        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+            || present == 0
+        {
+            let err = io::Error::last_os_error();
+            LocalFree(sd);
+            return Err(err);
+        }
+
+        let path_wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let status = SetNamedSecurityInfoW(
+            path_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        );
+        LocalFree(sd);
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+    }
+
+    Ok(())
 }
 
 pub fn is_reparse_or_symlink(meta: &Metadata) -> bool {

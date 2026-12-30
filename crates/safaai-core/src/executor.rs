@@ -12,19 +12,21 @@ use crate::compressor::{
     apply_transparent_ntfs_compression, compress_file_verified_zip, decompress_verified_zip,
     query_file_size_on_disk, query_volume_profile, remove_transparent_ntfs_compression,
 };
-use crate::error::Result;
+use crate::error::{Result, SafaaiError};
 use crate::hasher::hash_file_blake3;
-use crate::journal::Journal;
+use crate::journal::{Journal, StoredOperation};
 use crate::models::{
     ActionKind, ApplyReport, CleanupPlan, ExecutionOptions, PurgeReport, QuarantineStrategy,
-    StorageSnapshot, UndoReport, QUARANTINE_DIR_NAME,
+    StorageSnapshot, UndoReport, CROSS_DRIVE_VAULT_NAME, QUARANTINE_DIR_NAME,
 };
-use crate::safety::{disambiguate_destination, is_reparse_or_symlink, validate_target_root};
+use crate::safety::{
+    disambiguate_destination, ensure_private_dir, is_reparse_or_symlink, path_is_within, path_key,
+    resolves_within, validate_target_root,
+};
 
 const LOW_DISK_SPACE_THRESHOLD: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
 #[cfg(windows)]
 const MIN_EVACUATION_DRIVE_FREE: u64 = 15 * 1024 * 1024 * 1024; // 15 GiB
-const CROSS_DRIVE_VAULT_NAME: &str = ".safaai_quarantine_vault";
 
 pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<ApplyReport> {
     let target_root = validate_target_root(&plan.target_root)?;
@@ -153,11 +155,11 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
     let journal = Journal::open_or_create(&target_root)?;
 
     let (quarantine_run_dir, actual_evac_drive) = if let Some(evac_drive) = candidate_evac_drive {
-        let try_dir = evac_drive
-            .join(CROSS_DRIVE_VAULT_NAME)
-            .join("runs")
-            .join(&run_id);
-        if fs::create_dir_all(&try_dir).is_ok() {
+        let vault_top = evac_drive.join(CROSS_DRIVE_VAULT_NAME);
+        let try_dir = vault_top.join("runs").join(&run_id);
+        // Drive roots grant `Authenticated Users: Modify` by default: only evacuate into a vault that is
+        // verified to be a real directory locked down to the current user, otherwise stay on-drive.
+        if ensure_private_dir(&vault_top).is_ok() && fs::create_dir_all(&try_dir).is_ok() {
             (try_dir, Some(evac_drive))
         } else {
             let ext_q = Journal::quarantine_root_for(&target_root)
@@ -200,6 +202,22 @@ pub fn execute_plan(plan: &CleanupPlan, options: &ExecutionOptions) -> Result<Ap
     let mut warnings = Vec::new();
 
     for action in &plan.actions {
+        // Defense in depth: never act on a path outside the validated target folder, whatever the plan says.
+        let dest_in_root = action.kind.is_quarantine()
+            || matches!(action.kind, ActionKind::CleanRebuildableCache { .. })
+            || path_is_within(&action.proposed_dest_path, &target_root);
+        if !path_is_within(&action.source_path, &target_root)
+            || !resolves_within(&action.source_path, &target_root)
+            || !dest_in_root
+        {
+            actions_skipped += 1;
+            warnings.push(format!(
+                "Refused '{}': planned paths fall outside the target folder",
+                action.source_path.display()
+            ));
+            continue;
+        }
+
         if let ActionKind::CleanRebuildableCache { .. } = &action.kind {
             if !action.source_path.is_dir() {
                 actions_skipped += 1;
@@ -679,6 +697,25 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
     let before_storage = capture_storage_snapshot(&abs_root);
     let journal = Journal::open_existing(&abs_root)?;
     let run = journal.resolve_run_for_undo(requested_run_id)?;
+
+    // SECURITY: the journal is data, not authority. Only replay runs that belong to this folder and
+    // whose quarantine lives where Safaai itself would have put it.
+    if path_key(&run.target_root) != path_key(&abs_root) {
+        return Err(SafaaiError::UntrustedJournal(format!(
+            "run '{}' belongs to '{}', not '{}'",
+            run.run_id,
+            run.target_root.display(),
+            abs_root.display()
+        )));
+    }
+    if !Journal::is_trusted_quarantine_dir(&run.quarantine_dir, &run.run_id, &abs_root) {
+        return Err(SafaaiError::UntrustedJournal(format!(
+            "run '{}' points at unexpected quarantine location '{}'",
+            run.run_id,
+            run.quarantine_dir.display()
+        )));
+    }
+
     let ops = journal.get_applied_operations_reverse(&run.run_id)?;
 
     let mut reserved_restores = HashSet::new();
@@ -700,6 +737,26 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
                 op.source_path.display()
             ));
             continue;
+        }
+
+        if let Err(why) = check_undo_op_paths(&op, &abs_root, &run.quarantine_dir) {
+            failed_operations += 1;
+            warnings.push(format!(
+                "Refused journal entry #{} ({}): {why}",
+                op.op_id, op.action_kind
+            ));
+            continue;
+        }
+
+        if op.action_kind != "compress_lossless" && op.action_kind != "compress_ntfs_in_place" {
+            if let Err(why) = verify_stored_copy(&op) {
+                failed_operations += 1;
+                warnings.push(format!(
+                    "Left '{}' in place, not restored: {why}",
+                    op.dest_path.display()
+                ));
+                continue;
+            }
         }
 
         if op.action_kind == "compress_ntfs_in_place" {
@@ -796,7 +853,12 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
     let _ = fs::remove_dir(&run.quarantine_dir);
 
     for created_dir in journal.get_created_dirs_reverse(&run.run_id)? {
-        let _ = fs::remove_dir(&created_dir);
+        if path_key(&created_dir) != path_key(&abs_root)
+            && path_is_within(&created_dir, &abs_root)
+            && resolves_within(&created_dir, &abs_root)
+        {
+            let _ = fs::remove_dir(&created_dir);
+        }
     }
 
     let remaining = journal.count_remaining_applied_ops(&run.run_id)?;
@@ -824,6 +886,69 @@ pub fn undo_run(target_root: &Path, requested_run_id: Option<&str>) -> Result<Un
         after_storage,
         warnings,
     })
+}
+
+/// Rejects journal rows whose paths escape the target folder or the run's quarantine directory,
+/// either lexically (`..`, foreign absolute paths) or physically (junction / symlink redirects).
+fn check_undo_op_paths(
+    op: &StoredOperation,
+    root: &Path,
+    quarantine_dir: &Path,
+) -> std::result::Result<(), String> {
+    let source_ok = path_key(&op.source_path) != path_key(root)
+        && path_is_within(&op.source_path, root)
+        && resolves_within(&op.source_path, root);
+    if !source_ok {
+        return Err(format!(
+            "original path '{}' is outside the target folder",
+            op.source_path.display()
+        ));
+    }
+
+    let dest_in_quarantine = path_is_within(&op.dest_path, quarantine_dir)
+        && resolves_within(&op.dest_path, quarantine_dir);
+    let dest_in_root = path_is_within(&op.dest_path, root) && resolves_within(&op.dest_path, root);
+
+    let must_be_quarantined =
+        op.action_kind.starts_with("quarantine_") || op.action_kind == "clean_rebuildable_cache";
+    let dest_ok = if must_be_quarantined {
+        dest_in_quarantine
+    } else {
+        dest_in_quarantine || dest_in_root
+    };
+    if !dest_ok {
+        return Err(format!(
+            "stored copy '{}' is outside the run's quarantine / target folder",
+            op.dest_path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Confirms a quarantined / moved file still has its original size and (when recorded) BLAKE3 digest,
+/// so a copy tampered with while in quarantine is never silently "restored".
+fn verify_stored_copy(op: &StoredOperation) -> std::result::Result<(), String> {
+    let meta = fs::symlink_metadata(&op.dest_path).map_err(|e| e.to_string())?;
+    if is_reparse_or_symlink(&meta) {
+        return Err("stored copy was replaced by a symlink / junction".to_string());
+    }
+    if !meta.is_file() {
+        return Ok(()); // rebuildable cache directories: nothing to hash
+    }
+    if meta.len() != op.file_size {
+        return Err(format!(
+            "size changed while stored ({} -> {} bytes)",
+            op.file_size,
+            meta.len()
+        ));
+    }
+    if let Some(expected) = op.blake3_hash.as_deref() {
+        let (actual, _) = hash_file_blake3(&op.dest_path).map_err(|e| e.to_string())?;
+        if actual != expected {
+            return Err("BLAKE3 digest no longer matches the original".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn move_file_same_or_cross_drive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -905,6 +1030,18 @@ pub fn purge_expired_quarantine(
 
     for run in runs {
         if run.status != "applied" {
+            continue;
+        }
+
+        // SECURITY: never send a folder to the OS Trash just because a journal row names it.
+        if path_key(&run.target_root) != path_key(&abs_root)
+            || !Journal::is_trusted_quarantine_dir(&run.quarantine_dir, &run.run_id, &abs_root)
+        {
+            warnings.push(format!(
+                "Skipped run '{}': untrusted quarantine location '{}'",
+                run.run_id,
+                run.quarantine_dir.display()
+            ));
             continue;
         }
 
@@ -1038,7 +1175,10 @@ pub fn capture_storage_snapshot(target_root: &Path) -> StorageSnapshot {
     let mut quarantine_files = 0usize;
     if let Ok(j) = Journal::open_existing(target_root) {
         for run in j.list_runs().unwrap_or_default() {
-            if run.status == "applied" && run.quarantine_dir.exists() {
+            if run.status == "applied"
+                && run.quarantine_dir.exists()
+                && Journal::is_trusted_quarantine_dir(&run.quarantine_dir, &run.run_id, target_root)
+            {
                 for entry in WalkDir::new(&run.quarantine_dir)
                     .follow_links(false)
                     .into_iter()

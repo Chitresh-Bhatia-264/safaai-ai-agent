@@ -6,8 +6,11 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{Result, SafaaiError};
-use crate::models::{JournalRunSummary, JOURNAL_FILE_NAME, QUARANTINE_DIR_NAME};
-use crate::safety::path_key;
+use crate::models::{
+    JournalRunSummary, CROSS_DRIVE_VAULT_NAME, JOURNAL_FILE_NAME, QUARANTINE_DIR_NAME,
+    VAULT_DIR_NAME,
+};
+use crate::safety::{ensure_private_dir, path_is_within, path_key};
 
 #[derive(Debug, Clone)]
 pub struct StoredOperation {
@@ -79,20 +82,88 @@ impl Journal {
     /// completely outside `target_root` so folder `Size on disk` strictly decreases!
     pub fn quarantine_root_for(target_root: &Path) -> PathBuf {
         let app_root = Self::app_data_root();
+        let private_q = app_root.join("quarantine");
         if same_volume_or_device(target_root, &app_root) {
-            return app_root.join("quarantine");
+            // Best effort: per-user app data is already private on Windows; tighten `~/.safaai` on Unix.
+            let _ = ensure_private_dir(&private_q);
+            return private_q;
         }
 
         // For secondary drives / separate mounts (e.g. `E:\SomeFolder` on Windows or `/tmp` tmpfs vs `/home` ext4 on Linux),
-        // place `.safaai_vault/quarantine` on the SAME volume/mount outside `target_root` for O(1) `fs::rename`!
+        // place `.safaai_vault/quarantine` on the SAME volume/mount outside `target_root` for O(1) `fs::rename`.
+        // The vault is only trusted once it is verified to be a real directory locked down to the current user
+        // (drive roots grant `Authenticated Users: Modify` by default; `/tmp` is shared) — otherwise fall back.
         if let Some(mount_base) = same_mount_vault_base(target_root) {
-            let vault = mount_base.join(".safaai_vault").join("quarantine");
-            if fs::create_dir_all(&vault).is_ok() {
+            let vault_top = mount_base.join(VAULT_DIR_NAME);
+            let vault = vault_top.join("quarantine");
+            if ensure_private_dir(&vault_top).is_ok() && fs::create_dir_all(&vault).is_ok() {
                 return vault;
             }
         }
 
-        app_root.join("quarantine")
+        let _ = ensure_private_dir(&private_q);
+        private_q
+    }
+
+    /// Returns `true` only if `quarantine_dir` has exactly the shape Safaai itself creates for `run_id`:
+    /// `<app_data>/quarantine/runs/<run_id>`, `<vault_base>/.safaai_vault/quarantine/runs/<run_id>`, or
+    /// `<drive_root>/.safaai_quarantine_vault/runs/<run_id>`. Journal rows pointing anywhere else are refused
+    /// so a tampered journal cannot make Undo or Purge read from / trash arbitrary folders.
+    pub fn is_trusted_quarantine_dir(
+        quarantine_dir: &Path,
+        run_id: &str,
+        target_root: &Path,
+    ) -> bool {
+        if run_id.is_empty()
+            || !run_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return false;
+        }
+
+        let name_eq = |p: Option<&Path>, want: &str| {
+            p.and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(want))
+                .unwrap_or(false)
+        };
+
+        if !name_eq(Some(quarantine_dir), run_id) {
+            return false;
+        }
+        let Some(runs_dir) = quarantine_dir.parent() else {
+            return false;
+        };
+        if !name_eq(Some(runs_dir), "runs") {
+            return false;
+        }
+        let Some(base) = runs_dir.parent() else {
+            return false;
+        };
+
+        // (a) Private per-user app data quarantine
+        if path_is_within(quarantine_dir, &Self::app_data_root().join("quarantine")) {
+            return true;
+        }
+
+        // (b) Same-volume vault: `<vault_base>/.safaai_vault/quarantine`, where `<vault_base>` is the
+        //     target's own volume root (Windows) or the target's parent (Unix).
+        if name_eq(Some(base), "quarantine") && name_eq(base.parent(), VAULT_DIR_NAME) {
+            let vault_base = base.parent().and_then(Path::parent);
+            let expected_base = same_mount_vault_base(target_root);
+            if let (Some(vb), Some(eb)) = (vault_base, expected_base) {
+                if path_key(vb) == path_key(&eb) {
+                    return true;
+                }
+            }
+        }
+
+        // (c) Cross-drive evacuation vault at a filesystem root: `<X:\>\.safaai_quarantine_vault`
+        if name_eq(Some(base), CROSS_DRIVE_VAULT_NAME) {
+            return base.parent().is_some_and(|root| root.parent().is_none());
+        }
+
+        false
     }
 
     /// Cleans up leftover v0.1/v0.2 `<target_root>/.safaai_quarantine` metadata bloat (`journal.sqlite3`,
@@ -159,17 +230,9 @@ impl Journal {
             return Ok(journal);
         }
 
-        // Fallback to legacy in-folder journal if an older run hasn't been undone yet
-        let legacy_db = target_root
-            .join(QUARANTINE_DIR_NAME)
-            .join(JOURNAL_FILE_NAME);
-        if legacy_db.exists() {
-            let conn = Connection::open(legacy_db)?;
-            let journal = Self { conn };
-            journal.init_schema()?;
-            return Ok(journal);
-        }
-
+        // SECURITY: a legacy in-folder `<target>/.safaai_quarantine/journal.sqlite3` is deliberately NOT
+        // opened. Anything inside the target folder can be planted (e.g. extracted from a downloaded zip),
+        // and trusting it let `undo` move attacker-chosen files to attacker-chosen paths.
         Err(SafaaiError::JournalNotFound(target_root.to_path_buf()))
     }
 
