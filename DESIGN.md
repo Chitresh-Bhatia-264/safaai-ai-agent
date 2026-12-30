@@ -52,7 +52,7 @@ flowchart LR
     A["Safe WalkDir + Cloud/Reparse Shield"] --> B["3-Stage Parallel BLAKE3 Dedupe"]
     B --> C["Parallel ZIP Central-Dir Twin Engine"]
     C --> D["Canonical Version-Chain & Stale Classifier"]
-    D --> E["Parallel DEFLATE Probe + Local Content-Peek AI"]
+    D --> E["Parallel DEFLATE Probe + On-Device Content Sorting"]
     E --> F["Deterministic CleanupPlan"]
     F --> G["SQLite WAL Executor / Cross-Drive Evacuator"]
 ```
@@ -72,7 +72,7 @@ Instead, Safaai uses a **3-stage funnel** with bounded `256 KiB` sequential `Rea
 ### 4.3 Cross-Volume Low-Space Evacuation
 Same-volume `fs::rename` into a local quarantine is `O(1)` metadata-only, **but does not increase volume free space** until the 30-day quarantine expires. When the target drive is critically low (`< 10 GiB` free, e.g. `C:\`) and a secondary fixed volume has `>= 15 GiB` free (e.g. `E:\`), `QuarantineStrategy::SmartAuto` automatically evacuates quarantined payloads across drives using streaming copy + `BLAKE3` verification + source unlink—freeing gigabytes on `C:\` immediately while preserving 1-Click SQLite Undo.
 
-### 4.4 Bounded Local Content-Peek AI (`content_ai.rs`)
+### 4.4 Bounded On-Device Content Sorting (`content_ai.rs`, keyword rules — no ML model)
 Files with opaque identifiers (`10144.pdf`, `Document_009.docx`, `scan_8812.txt`) fail filename heuristics. Before falling back to generic `Documents/`, Safaai performs a bounded (`<= 96 KiB`), pure-Rust in-memory peek:
 - **PDF**: Parses literal text operators `( ... )` (including UTF-16BE `\xFE\xFF` strings) and inflates up to four `/FlateDecode` `stream...endstream` blocks (capped at `32 KiB` each via `flate2`) in sub-millisecond time.
 - **DOCX**: Reads up to `32 KiB` of `word/document.xml` from the OOXML ZIP central directory and strips XML tags.
@@ -83,5 +83,5 @@ Files with opaque identifiers (`10144.pdf`, `Document_009.docx`, `scan_8812.txt`
 ## 5. Verification & Threat Matrix
 
 All 38 automated tests (`cargo test --workspace`) run hermetically offline:
-- **Adversarial Filesystem Edge Cases (`edge_01`–`edge_18`)**: Unicode/Hinglish/emoji filenames, case-insensitive NTFS collisions (`Invoice.pdf` vs `invoice.pdf`), deceptive `"Copy of"` filenames with differing bytes, exact `8 KiB` / `64 KiB` chunk boundaries, read-only files, exclusive Win32 `share_mode(0)` locked handles, simulated mid-run power-loss recovery (`status = 'applying'`), PyInstaller `_internal` bundles, 10-cycle zero-bloat `Size on disk` verification, Content-Peek AI `/FlateDecode` PDF + `.docx` classification, and Win32 `K32GetProcessMemoryInfo` Peak RSS verification.
+- **Adversarial Filesystem Edge Cases (`edge_01`–`edge_18`)**: Unicode/Hinglish/emoji filenames, case-insensitive NTFS collisions (`Invoice.pdf` vs `invoice.pdf`), deceptive `"Copy of"` filenames with differing bytes, exact `8 KiB` / `64 KiB` chunk boundaries, read-only files, exclusive Win32 `share_mode(0)` locked handles, simulated mid-run power-loss recovery (`status = 'applying'`), PyInstaller `_internal` bundles, 10-cycle zero-bloat `Size on disk` verification, content-sorting `/FlateDecode` PDF + `.docx` classification, and Win32 `K32GetProcessMemoryInfo` Peak RSS verification.
 - **Randomized Multi-Seed Fuzz Proof (`edge_19`)**: Generates 30 deterministic SplitMix64 random directory trees mixing all 6 action engines and asserts bit-for-bit tree equivalence (`tree_blake3(before) == tree_blake3(undo(apply(before)))`) on every seed.

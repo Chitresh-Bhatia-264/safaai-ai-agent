@@ -1,0 +1,44 @@
+# Safaai IT policy — example.
+#
+# Deploy as:
+#   Windows : C:\ProgramData\Safaai\policy.toml   (create the folder as an administrator so users
+#                                                 cannot modify the file)
+#   macOS   : /Library/Application Support/Safaai/policy.toml  or  /etc/safaai/policy.toml
+#   Linux   : /etc/safaai/policy.toml              (root-owned, mode 0644)
+#
+# Rules are RESTRICT-ONLY: every key narrows what Safaai may do. Absent keys mean "no restriction".
+# Safaai FAILS CLOSED: an unknown key or a bad value stops Safaai with an error instead of being ignored.
+# Check what is in force with:  safaai policy
+#
+# Paths accept %VAR% (Windows), ${VAR} and a leading ~ (the user's home folder).
+
+# Only these folders (and their subfolders) may be cleaned.
+allowed_roots = ["%USERPROFILE%\\Downloads", "%USERPROFILE%\\Desktop"]
+
+# Never touch these, even inside an allowed folder.
+denied_roots = ["%USERPROFILE%\\Downloads\\Legal Hold"]
+
+# Keep quarantined items at least this many days (also bounds `safaai purge --older-than`).
+min_retention_days = 60
+
+# false = removed items always stay in the private same-drive quarantine
+# (no Recycle Bin, no cross-drive evacuation).
+allow_free_space = false
+
+# Turn individual engines off.
+allow_compression = true
+allow_organize = true
+allow_cache_cleanup = false
+
+# false = disable the `safaai ui` browser dashboard (CLI/TUI still work).
+allow_dashboard = true
+
+# Refuse runs larger than this; users must pick a narrower folder.
+max_actions_per_run = 5000
+
+# Re-hash every file immediately before it moves (slower, strongest guarantee).
+require_hash_verification = true
+
+# Copy a JSON Cleanup Receipt of every apply and undo here (local folder or UNC share the user can
+# write to). Collect these centrally for audits; verify any file with `safaai verify-receipt <file>`.
+audit_dir = "\\\\fileserver\\it\\safaai-receipts"

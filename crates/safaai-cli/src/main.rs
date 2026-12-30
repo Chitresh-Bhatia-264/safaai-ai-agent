@@ -193,6 +193,37 @@ enum Commands {
         json: bool,
     },
 
+    /// Export the sealed Cleanup Receipt of a run: what moved, where, fingerprints, and how to undo
+    Receipt {
+        /// Folder that was cleaned (defaults to most recently cleaned folder)
+        folder: Option<PathBuf>,
+
+        /// Run ID (or prefix); defaults to the latest run
+        #[arg(long)]
+        run: Option<String>,
+
+        /// Export machine-readable JSON instead of Markdown
+        #[arg(long)]
+        json: bool,
+
+        /// Write the receipt to this file instead of the terminal
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Check that an exported JSON Cleanup Receipt has not been edited
+    VerifyReceipt {
+        /// Path to a receipt exported with `safaai receipt --json`
+        file: PathBuf,
+    },
+
+    /// Show the IT policy (policy.toml) that applies on this machine
+    Policy {
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Generate a realistic chaotic Downloads sandbox folder for safe testing & demos
     DemoSeed {
         /// Directory to create/populate with sample duplicates, installers, bills, notes & screenshots
@@ -270,6 +301,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             stale_days,
             retention_days,
         } => {
+            if !safaai_core::EffectivePolicy::system()?.allows_dashboard() {
+                return Err(
+                    "The browser dashboard is turned off by your organization's Safaai policy. \
+                     Use `safaai clean` or `safaai tui` instead."
+                        .into(),
+                );
+            }
             webui::run(webui::UiOptions {
                 port,
                 open_browser: !no_open,
@@ -455,6 +493,74 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!();
         }
 
+        Commands::Receipt {
+            folder,
+            run,
+            json,
+            out,
+        } => {
+            let target = resolve_folder_or_hint(folder)?;
+            let receipt = safaai_core::build_receipt(&target, run.as_deref())?;
+            let text = if json {
+                serde_json::to_string_pretty(&receipt)?
+            } else {
+                safaai_core::render_markdown(&receipt)
+            };
+            let integrity = match receipt.integrity {
+                safaai_core::Integrity::Verified => style("verified ✓").green().bold(),
+                safaai_core::Integrity::Modified => style("MODIFIED ⚠").red().bold(),
+                safaai_core::Integrity::Unsealed => style("unsealed").yellow(),
+            };
+            match out {
+                Some(path) => {
+                    fs::write(&path, text)?;
+                    println!(
+                        "\n  Receipt for run {} saved to {}  (integrity: {integrity})",
+                        receipt.run_id,
+                        path.display()
+                    );
+                }
+                None => println!("{text}"),
+            }
+            if receipt.integrity == safaai_core::Integrity::Modified {
+                return Err("this run's journal was edited after it was sealed".into());
+            }
+        }
+        Commands::VerifyReceipt { file } => {
+            let text = fs::read_to_string(&file)?;
+            match safaai_core::verify_receipt_json(&text)? {
+                safaai_core::ReceiptCheck::Valid { run_id, operations } => println!(
+                    "\n  {} Receipt for run {run_id} is intact ({operations} operations).",
+                    style("✓").green().bold()
+                ),
+                safaai_core::ReceiptCheck::Tampered { expected, computed } => {
+                    return Err(format!(
+                        "receipt has been edited: expected root {expected}, recomputed {computed}"
+                    )
+                    .into());
+                }
+            }
+        }
+        Commands::Policy { json } => {
+            let policy = safaai_core::EffectivePolicy::system()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&policy)?);
+            } else if !policy.is_managed() {
+                println!("\n  No organization policy is installed on this machine.");
+                println!("  (See docs/ENTERPRISE.md to deploy one as policy.toml.)");
+            } else {
+                println!(
+                    "\n  {}",
+                    style("Managed by your organization").cyan().bold()
+                );
+                for (source, _) in &policy.layers {
+                    println!("  Policy file: {}", source.display());
+                }
+                for rule in policy.describe() {
+                    println!("   • {rule}");
+                }
+            }
+        }
         Commands::DemoSeed { target_dir } => {
             let summary = seed_chaotic_downloads(&target_dir)?;
             render_demo_seed_card(&summary);

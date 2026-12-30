@@ -7,6 +7,18 @@ All notable changes to Safaai are documented here. The format follows
 
 Security & data-safety release. **Upgrading from 0.3.x is strongly recommended.**
 
+### Highlights — what makes Safaai different
+- **Cleanup Receipts.** Every run is sealed into a BLAKE3 hash-chained receipt of exactly what moved,
+  where, and its fingerprint. `safaai receipt` exports Markdown/JSON, `safaai verify-receipt` detects any
+  edit, and the dashboard offers **Download receipt** on every run. Journals edited after sealing are
+  reported as **MODIFIED**.
+- **IT policy (`policy.toml`).** Restrict-only, fail-closed machine policy enforced inside the engine:
+  allowed/denied folders, minimum retention, per-engine switches, run-size cap, forced re-hashing,
+  dashboard switch, and automatic receipt copies to an audit share. `safaai policy` shows what is in force.
+- **Dashboard:** folder browser (no more pasting paths; protected folders are marked), receipt downloads,
+  *Managed by your organization* banner, and free-space mode locked when policy forbids it.
+- Honest wording: "Content AI" is now described as on-device, keyword-based content sorting.
+
 ### Security
 - **Undo journals can no longer be weaponised.** A journal planted inside the target folder is ignored;
   undo and purge only replay runs whose paths stay inside the target folder and Safaai's own quarantine.

@@ -94,3 +94,49 @@ drive root — can resemble ransomware heuristics. Recommended allow-listing:
   once the Recycle Bin is emptied (Safaai tells the user this explicitly).
 - Undo for runs made by Safaai < 0.4 whose journal lived *inside* the target folder is intentionally not
   supported (that file could be planted by an attacker).
+
+## 8. IT policy (`policy.toml`)
+
+Deploy a policy file to control Safaai on managed machines. It is enforced **inside the engine**
+(`build_cleanup_plan`, `execute_plan`, `undo_run`, `purge_expired_quarantine`), so the CLI, TUI, wizard
+and dashboard all obey it. Full annotated example: [`policy.example.toml`](./policy.example.toml).
+
+| Location | Platform |
+| :-- | :-- |
+| `C:\ProgramData\Safaai\policy.toml` (and `%ProgramData%\Safaai\policy.toml`) | Windows |
+| `/Library/Application Support/Safaai/policy.toml`, `/etc/safaai/policy.toml` | macOS |
+| `/etc/safaai/policy.toml` | Linux |
+
+- **Restrict-only.** Every key narrows behaviour; if several files exist, the strictest value wins. A
+  user who writes their own policy file can only restrict themselves.
+- **Fail closed.** Unknown keys, wrong types or unreadable files stop Safaai with a clear error.
+- **Deploy it read-only** for standard users (create `C:\ProgramData\Safaai` as an administrator; on
+  Unix make it root-owned `0644`).
+- Check the effective rules on any machine with `safaai policy` (or `safaai policy --json`). The
+  dashboard shows a *Managed by your organization* banner listing them.
+
+| Key | Effect |
+| :-- | :-- |
+| `allowed_roots` | Only these folders (and subfolders) may be cleaned. `%VAR%`, `${VAR}`, `~` supported. |
+| `denied_roots` | Never these folders, even inside an allowed one. |
+| `min_retention_days` | Quarantine kept at least this long; also bounds `purge --older-than`. |
+| `allow_free_space` | `false`: no Recycle Bin and no cross-drive evacuation; everything stays in the private quarantine. |
+| `allow_compression`, `allow_organize`, `allow_cache_cleanup` | `false` turns that engine off. |
+| `allow_dashboard` | `false` disables `safaai ui`. |
+| `max_actions_per_run` | Refuses larger plans so every run stays reviewable. |
+| `require_hash_verification` | Re-hash every file immediately before it moves. |
+| `audit_dir` | Write a JSON Cleanup Receipt for every apply and undo (local path or UNC share). |
+
+## 9. Cleanup Receipts & audits
+
+Every run is **sealed** when it finishes: each operation (action, original path, destination, size,
+BLAKE3 digest, applied or not) is folded into a length-prefixed BLAKE3 hash chain whose root is stored in
+the journal.
+
+- `safaai receipt <folder> [--run ID] [--json] [--out FILE]` exports it (Markdown for people, JSON for
+  systems). The receipt reports **Verified**, **MODIFIED** (journal edited after sealing) or **Unsealed**
+  (older or interrupted runs).
+- `safaai verify-receipt FILE.json` recomputes the chain from the file's own contents and fails on any edit.
+- With `audit_dir` set, receipts (with machine and user name) are written automatically after every apply
+  and undo, ready for your SIEM or file-share collection. For strong tamper evidence, collect them to a
+  location end users cannot modify.

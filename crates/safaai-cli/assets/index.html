@@ -30,6 +30,11 @@
     Restart <code>safaai ui</code> from a normal terminal.
   </div>
 
+  <details class="banner banner-info" id="policy-banner" hidden>
+    <summary><strong>Managed by your organization.</strong> Some options are set by your IT team.</summary>
+    <ul id="policy-rules"></ul>
+  </details>
+
   <main id="main">
     <!-- 1. Choose a folder -->
     <section class="hero card" id="start" aria-labelledby="hero-title">
@@ -44,6 +49,7 @@
           <input id="folder" name="folder" type="text" spellcheck="false"
                  placeholder="Paste a folder path, e.g. C:\Users\you\Downloads" required>
         </div>
+        <button class="btn btn-ghost btn-lg" id="browse-btn" type="button">Browse…</button>
         <button class="btn btn-primary btn-lg" id="scan-btn" type="submit">Scan folder</button>
       </form>
       <div class="chips" id="suggestions" aria-label="Suggested folders"></div>
@@ -131,6 +137,7 @@
       <ul class="warnings" id="done-warnings"></ul>
       <div class="done-actions">
         <button class="btn btn-primary" id="done-undo" type="button">Undo this cleanup</button>
+        <button class="btn btn-ghost" id="done-receipt" type="button" title="Sealed record of every change: what moved, where, fingerprints, how to undo">Download receipt</button>
         <button class="btn btn-ghost" id="done-again" type="button">Scan again</button>
       </div>
     </section>
@@ -175,6 +182,22 @@
     </div>
     <p class="muted small" id="history-folder"></p>
     <ul class="runs" id="runs"></ul>
+  </dialog>
+
+  <!-- Folder browser -->
+  <dialog id="browser" aria-labelledby="browser-title">
+    <div class="dialog">
+      <div class="drawer-head">
+        <h2 id="browser-title">Choose a folder</h2>
+        <button class="btn btn-ghost btn-sm" id="browser-close" type="button">Close</button>
+      </div>
+      <p class="muted small browse-path" id="browse-path">This computer</p>
+      <div class="browse-actions">
+        <button class="btn btn-ghost btn-sm" id="browse-up" type="button">↑ Up</button>
+        <button class="btn btn-primary btn-sm" id="browse-use" type="button" disabled>Scan this folder</button>
+      </div>
+      <ul class="browse-list" id="browse-list"></ul>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
