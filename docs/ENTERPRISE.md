@@ -10,7 +10,8 @@ fleets. For vulnerability reporting and the security model, see [`SECURITY.md`](
 | Scans a folder the **user** chooses (e.g. `Downloads`) | Touch OS folders, Program Files, AppData, `/usr`, `/etc`, … (refused by prefix and by real path) |
 | Moves duplicates / stale installers / rebuildable caches to a private quarantine | Permanently delete anything (expired quarantine goes to the OS Recycle Bin / Trash) |
 | Compresses unique files losslessly (NTFS WOF/LZNT1, or verified `.zip` elsewhere) | Re-encode media or change file contents |
-| Reads up to 96 KiB of opaque PDF/DOCX/TXT files locally to suggest a folder | Open network connections or send telemetry |
+| Reads up to 96 KiB of opaque PDF/DOCX/TXT files locally to suggest a folder | Make outbound network connections or send telemetry |
+| Optionally serves a dashboard on `127.0.0.1` (`safaai ui`) | Listen on any external interface |
 | Keeps an undo journal per folder in per-user app data | Need admin rights — it refuses file changes when elevated |
 
 ## 2. Install & verify
@@ -42,7 +43,19 @@ drive root — can resemble ransomware heuristics. Recommended allow-listing:
   - `<Drive>:\.safaai_quarantine_vault\` (only when the target drive has < 10 GiB free and another fixed
     drive has ≥ 15 GiB free),
   - the OS Recycle Bin / Trash (`--free-space` on single-drive machines, and `purge --apply`).
-- Safaai never writes to system folders, never spawns processes and never opens sockets.
+- Safaai never writes to system folders and never makes outbound connections. The only exceptions to
+  "no sockets, no child processes" are in `safaai ui`: it listens on `127.0.0.1` (random port unless
+  `--port` is given) and launches the default browser once (`--no-open` prints the link instead).
+
+## 3a. The `safaai ui` dashboard
+
+- Loopback only (`127.0.0.1`); each launch generates a 256-bit random token, passed to the browser in the
+  URL fragment (never sent over the network) and required as an `X-Safaai-Token` header on every API call.
+- Requests with a foreign `Host` (DNS rebinding) or `Origin` (cross-site) header are refused; the API only
+  accepts `POST` with `application/json`, so plain HTML forms from other sites cannot reach it.
+- Static assets are embedded in the binary and served with a strict Content-Security-Policy; nothing is
+  loaded from the internet, so the dashboard works fully offline.
+- The same elevation rule applies: run it as the end user. Apply and undo are disabled when elevated.
 
 ## 4. Privileges
 
@@ -55,7 +68,8 @@ drive root — can resemble ransomware heuristics. Recommended allow-listing:
 
 ## 5. Data handling & privacy
 
-- **No data leaves the device.** There is no network code in the binary.
+- **No data leaves the device.** The binary contains no outbound network code; the optional dashboard
+  only talks to the browser on the same machine over `127.0.0.1`.
 - The content peek reads at most 96 KiB of PDF/DOCX/TXT-like files whose names are opaque (e.g.
   `10144.pdf`) and only matches a fixed keyword list (billing, career, academic, identity). Extracted text
   is kept in memory only; the plan may record the matched keywords (e.g. `invoice`, `gst`).

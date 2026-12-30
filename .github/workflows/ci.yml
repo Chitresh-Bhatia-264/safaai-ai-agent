@@ -24,7 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS runners bill 10x the minutes of Linux on private repos, so pull requests test
+        # Windows + Linux only; macOS runs on pushes to main (i.e. after merge) and on releases.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest","ubuntu-latest"]') || fromJSON('["windows-latest","ubuntu-latest","macos-latest"]') }}
 
     steps:
       # Third-party actions are pinned to full commit SHAs (tags can be moved); Dependabot keeps them current.

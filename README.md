@@ -100,7 +100,18 @@ Grab **`safaai.exe`** (Windows x64), **`safaai-macos-arm64.tar.gz`**, or **`safa
 
 ## Quickstart (Windows CMD / PowerShell / macOS / Linux)
 
-### Option 1 — Zero-Argument Interactive CLI Menu (Simplest)
+### Option 0 — The Safaai Dashboard (Recommended)
+
+```bat
+safaai ui
+```
+
+Opens a clean dashboard in your browser, served by the Safaai binary itself on `127.0.0.1` — no install,
+no account, works offline. Paste a folder (or click **Downloads**), review every suggested change with
+checkboxes and filters, pick **Safe quarantine** or **Free space**, apply, and undo from the result screen
+or **History**. Add `--no-open` to just print the link, `--port 47800` to pin the port.
+
+### Option 1 — Zero-Argument Interactive CLI Menu
 
 Just run `safaai` (or `.\safaai.exe` in CMD), press **`1`** to scan/clean or **`3`** to benchmark, and paste any folder path:
 

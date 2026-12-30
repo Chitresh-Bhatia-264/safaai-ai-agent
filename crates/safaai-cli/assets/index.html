@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Safaai — Safe Disk Cleanup</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" class="logo-bg"/><path d="M32 12 50 32 32 52 14 32Z" class="logo-stroke"/><path d="M24 33l6 6 11-13" class="logo-stroke round"/></svg>
+      <span class="brand-name">Safaai</span>
+      <span class="pill" id="version">v—</span>
+    </div>
+    <div class="topbar-actions">
+      <span class="pill pill-ok" title="Safaai makes no network connections">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>
+        <span class="pill-text">100% local</span>
+      </span>
+      <button class="btn btn-ghost" id="history-btn" type="button" disabled>History</button>
+      <button class="btn btn-ghost" id="quit-btn" type="button">Quit</button>
+    </div>
+  </header>
+
+  <div class="banner banner-warn" id="elevated-banner" hidden>
+    Safaai is running as Administrator / root. Scanning works, but applying and undoing are disabled for safety.
+    Restart <code>safaai ui</code> from a normal terminal.
+  </div>
+
+  <main id="main">
+    <!-- 1. Choose a folder -->
+    <section class="hero card" id="start" aria-labelledby="hero-title">
+      <h1 id="hero-title">Reclaim disk space. <span class="accent">Lose nothing.</span></h1>
+      <p class="lede">Safaai finds duplicates, already-extracted zips, old installer versions and rebuildable build
+        caches — then shows you everything before a single file moves. Every change can be undone.</p>
+
+      <form id="scan-form" class="scan-form" autocomplete="off">
+        <label class="sr-only" for="folder">Folder to clean</label>
+        <div class="input-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>
+          <input id="folder" name="folder" type="text" spellcheck="false"
+                 placeholder="Paste a folder path, e.g. C:\Users\you\Downloads" required>
+        </div>
+        <button class="btn btn-primary btn-lg" id="scan-btn" type="submit">Scan folder</button>
+      </form>
+      <div class="chips" id="suggestions" aria-label="Suggested folders"></div>
+
+      <details class="options">
+        <summary>Options</summary>
+        <div class="options-grid">
+          <label>Treat installers &amp; archives as stale after
+            <span class="inline-input"><input id="stale-days" type="number" min="1" max="3650" value="30"> days</span>
+          </label>
+          <label class="check">
+            <input id="group" type="checkbox" checked> Sort loose files into tidy folders (Bills, Notes, Screenshots…)
+          </label>
+        </div>
+      </details>
+
+      <ul class="trust">
+        <li><strong>Preview first.</strong> Nothing changes until you press Apply.</li>
+        <li><strong>30-day safety net.</strong> Removed items go to a private quarantine. One click restores them.</li>
+        <li><strong>Private by design.</strong> No uploads, no accounts, no telemetry.</li>
+      </ul>
+    </section>
+
+    <!-- 2. Scanning -->
+    <section class="card center" id="scanning" hidden aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2 id="scanning-title">Scanning…</h2>
+      <p class="muted" id="scanning-folder"></p>
+      <p class="muted small" id="scanning-hint">Comparing sizes and fingerprints first, so most files are never read.</p>
+    </section>
+
+    <!-- 3. Results -->
+    <section id="results" hidden>
+      <div class="card summary">
+        <div class="summary-main">
+          <p class="eyebrow">You can reclaim</p>
+          <p class="big" id="total-bytes">0 B</p>
+          <p class="muted" id="summary-sub"></p>
+        </div>
+        <div class="summary-side">
+          <button class="btn btn-ghost" id="rescan-btn" type="button">Scan again</button>
+          <button class="btn btn-ghost" id="change-btn" type="button">Change folder</button>
+        </div>
+        <div class="meter" id="meter" aria-hidden="true"></div>
+        <ul class="legend" id="legend"></ul>
+      </div>
+
+      <div class="cats" id="cats" role="tablist" aria-label="Filter by type"></div>
+
+      <div class="card list-card">
+        <div class="list-toolbar">
+          <div class="search">
+            <label class="sr-only" for="search">Search files</label>
+            <input id="search" type="search" placeholder="Filter by name or folder">
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-ghost btn-sm" id="select-all" type="button">Select all shown</button>
+            <button class="btn btn-ghost btn-sm" id="select-none" type="button">Deselect shown</button>
+          </div>
+        </div>
+        <div class="table" role="table" aria-label="Planned changes">
+          <div class="row head" role="row">
+            <span role="columnheader" class="c-check"></span>
+            <span role="columnheader">File</span>
+            <span role="columnheader" class="c-kind">Action</span>
+            <span role="columnheader" class="c-size">Size</span>
+          </div>
+          <div id="rows" role="rowgroup"></div>
+        </div>
+        <p class="empty" id="empty" hidden>Nothing to show here.</p>
+        <button class="btn btn-ghost show-more" id="show-more" type="button" hidden>Show more</button>
+      </div>
+    </section>
+
+    <!-- 4. Done -->
+    <section class="card" id="done" hidden aria-live="polite">
+      <div class="done-head">
+        <div class="done-icon" aria-hidden="true">✓</div>
+        <div>
+          <h2 id="done-title">All done</h2>
+          <p class="muted" id="done-sub"></p>
+        </div>
+      </div>
+      <div class="stats" id="done-stats"></div>
+      <ul class="warnings" id="done-warnings"></ul>
+      <div class="done-actions">
+        <button class="btn btn-primary" id="done-undo" type="button">Undo this cleanup</button>
+        <button class="btn btn-ghost" id="done-again" type="button">Scan again</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Sticky apply bar -->
+  <div class="applybar" id="applybar" hidden>
+    <div class="applybar-inner">
+      <div class="sel">
+        <strong id="sel-count">0 items</strong>
+        <span class="muted" id="sel-bytes">0 B</span>
+      </div>
+      <div class="mode" role="radiogroup" aria-label="Where removed files go">
+        <label class="mode-opt"><input type="radio" name="mode" value="quarantine" checked>
+          <span><strong>Safe quarantine</strong><small>Kept 30 days, instant undo</small></span></label>
+        <label class="mode-opt"><input type="radio" name="mode" value="free">
+          <span><strong>Free space</strong><small id="free-hint">Second drive or Recycle Bin</small></span></label>
+      </div>
+      <button class="btn btn-primary btn-lg" id="apply-btn" type="button">Review &amp; apply</button>
+    </div>
+  </div>
+
+  <!-- Confirm dialog -->
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog" class="dialog">
+      <h2 id="confirm-title">Apply these changes?</h2>
+      <p id="confirm-body"></p>
+      <ul class="confirm-list" id="confirm-list"></ul>
+      <p class="muted small">Files are re-checked right before they move; anything that changed since the scan is skipped.</p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" value="cancel" type="submit">Cancel</button>
+        <button class="btn btn-primary" id="confirm-go" value="go" type="submit">Apply now</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- History drawer -->
+  <dialog id="history" class="drawer" aria-labelledby="history-title">
+    <div class="drawer-head">
+      <h2 id="history-title">Cleanup history</h2>
+      <button class="btn btn-ghost btn-sm" id="history-close" type="button">Close</button>
+    </div>
+    <p class="muted small" id="history-folder"></p>
+    <ul class="runs" id="runs"></ul>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="overlay" id="stopped" hidden>
+    <div class="card center">
+      <h2>Safaai has stopped</h2>
+      <p class="muted">You can close this tab. Run <code>safaai ui</code> to open the dashboard again.</p>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

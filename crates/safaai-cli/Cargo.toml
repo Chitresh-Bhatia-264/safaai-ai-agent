@@ -17,4 +17,8 @@ crossterm.workspace = true
 indicatif.workspace = true
 ratatui.workspace = true
 safaai-core = { path = "../safaai-core" }
+serde.workspace = true
 serde_json.workspace = true
+# Minimal synchronous HTTP server for the localhost-only `safaai ui` dashboard.
+tiny_http = "0.12"
+uuid.workspace = true
