@@ -7,7 +7,11 @@ all-features = true
 # Fail on any RustSec vulnerability or yanked crate; flag unmaintained crates we depend on directly.
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # chrono is flagged unmaintained (not a vulnerability). It is used only for UTC timestamps and
+    # RFC 3339 formatting; migration to `jiff` is tracked separately.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no known vulnerability; migration planned" },
+]
 
 [licenses]
 # Permissive licenses only (safe to redistribute inside enterprise software).
