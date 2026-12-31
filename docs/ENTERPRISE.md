@@ -17,11 +17,16 @@ fleets. For vulnerability reporting and the security model, see [`SECURITY.md`](
 ## 2. Install & verify
 
 1. Download the release assets and `SHA256SUMS.txt` from GitHub Releases.
-2. Verify integrity and provenance before distributing internally:
+2. Verify integrity and provenance before distributing internally (v0.4.1 and later):
    ```bash
    sha256sum -c SHA256SUMS.txt --ignore-missing
    gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent
    ```
+   The attestation (SLSA v1, signed via Sigstore) proves the file was built by this repository's
+   release workflow from the tagged commit. Releases are only published after the workflow has run
+   this same `gh attestation verify` against every file, so a release without valid provenance cannot
+   ship. For offline or air-gapped pipelines, fetch the bundle once with `gh attestation download` and
+   verify with `gh attestation verify --bundle`.
 3. Import the CycloneDX SBOM (`*.cdx.json`) into your software-composition tooling (e.g. Dependency-Track).
 4. Distribute the single binary with your usual tooling (Intune, SCCM, Jamf, Ansible). No installer, no
    services, no registry keys, no drivers.

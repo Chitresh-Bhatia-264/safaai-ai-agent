@@ -43,12 +43,23 @@ unless they ask not to be.
 
 ## Verifying releases
 
-Every release ships `SHA256SUMS.txt`, a CycloneDX SBOM (`*.cdx.json`) and a GitHub build-provenance
-attestation for each artifact:
+Every release (v0.4.1 and later) ships `SHA256SUMS.txt`, a CycloneDX SBOM (`*.cdx.json`) and a
+GitHub [build-provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
+(SLSA v1, signed through Sigstore) for **every** published file. It proves the file was built by this
+repository's release workflow from a specific tagged commit, on a GitHub-hosted runner.
 
 ```bash
+# 1. Provenance: built by our release workflow, from our source, unmodified since.
 gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent
+
+# 2. Integrity: matches the published checksum.
+sha256sum -c SHA256SUMS.txt --ignore-missing        # PowerShell: Get-FileHash safaai.exe
 ```
+
+Provenance is **enforced, not best effort**: the release workflow runs that exact
+`gh attestation verify` command against every file *before* the release is created, and refuses to
+publish if any file cannot be verified. If verification ever fails for a file you downloaded, do not
+run it — report it privately as described above. Releases older than v0.4.1 have no attestations.
 
 CI runs `cargo-deny` (RustSec advisories, licenses, sources) on every change, and all GitHub Actions are
 pinned to commit SHAs.

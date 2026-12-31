@@ -8,6 +8,12 @@ All notable changes to Safaai are documented here. The format follows
 Security patch release. **Use this instead of 0.4.0** (the 0.4.0 tag was built from a commit with
 vulnerable dependencies and never produced a release).
 
+### Release integrity
+- Build-provenance attestations are now **mandatory**: the release workflow fails on a repository that
+  cannot store attestations, and runs `gh attestation verify` on every file before publishing. (The
+  first v0.4.1 build was published without attestations because the step was allowed to fail silently
+  while the repository was private; its assets are rebuilt and attested from the same tag.)
+
 ### Security
 - `serde_json` 1.0.154 → 1.0.158 (RUSTSEC-2026-0649, -0650, -0659).
 - `zip` 2.6.1 → 9.10.1 (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548; all in archive
