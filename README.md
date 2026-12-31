@@ -1,4 +1,4 @@
-#  Safaai (`safaai` v0.4.0)
+#  Safaai (`safaai` v0.4.1)
 
 > **"Laptop ki safai — bina kuch khoye."** The disk cleaner that can **prove** it lost nothing: every cleanup comes with a sealed, verifiable **Cleanup Receipt**, a 30-day undo, and IT-enforceable **policy**. 100% local, pure Rust, with a browser dashboard (`safaai ui`), CLI and TUI.
 
@@ -18,7 +18,7 @@ Most cleanup utilities solve only half the problem:
 | **CompactGUI** (Windows) | No | Yes (`WOF LZX`) | No | No | No |
 | **kondo / npkill** | No | Dev caches only | No | No | No |
 | **LlamaFS / Organizers** | No | **0 MB freed** | No | Cloud / LLM | Fragile |
-| **◆ Safaai (`v0.4.0`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
+| **◆ Safaai (`v0.4.1`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
 
 See [DESIGN.md](./DESIGN.md) for the full systems architecture, threat model, and kernel/filesystem trade-offs.
 

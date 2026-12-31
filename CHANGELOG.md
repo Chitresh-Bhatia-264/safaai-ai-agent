@@ -3,6 +3,27 @@
 All notable changes to Safaai are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] — 2027-01-01
+
+Security patch release. **Use this instead of 0.4.0** (the 0.4.0 tag was built from a commit with
+vulnerable dependencies and never produced a release).
+
+### Security
+- `serde_json` 1.0.154 → 1.0.158 (RUSTSEC-2026-0649, -0650, -0659).
+- `zip` 2.6.1 → 9.10.1 (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548; all in archive
+  extraction code, which Safaai never calls).
+- `rusqlite` 0.32 → 0.44, bundling SQLite ≥ 3.54 (RUSTSEC-2026-0459 / CVE-2026-119375).
+- Yanked `serde`, `serde_core`, `serde_derive` and `pin-project-lite` replaced.
+
+### Fixed
+- The dashboard reports "Scan a folder first" before the Administrator guard (the guard still blocks
+  every change while elevated).
+- Windows-style vault paths (`E:\.safaai_quarantine_vault`) are recognised as protected on Linux/macOS.
+
+### Changed
+- Workspace crates are marked `publish = false`; `chrono`'s *unmaintained* notice is recorded as a
+  documented cargo-deny exception (no known vulnerability).
+
 ## [0.4.0] — 2026-12-31
 
 Security & data-safety release. **Upgrading from 0.3.x is strongly recommended.**
