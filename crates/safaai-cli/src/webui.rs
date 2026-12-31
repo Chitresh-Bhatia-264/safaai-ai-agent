@@ -481,10 +481,13 @@ struct ApplyBody {
 }
 
 fn api_apply(state: &mut UiState, body: ApplyBody) -> Result<Value, String> {
-    refuse_if_elevated(state)?;
+    // "Nothing to apply" is reported before the elevation check so the message is accurate even on
+    // elevated machines (e.g. CI runners, which run as Administrator). Nothing is ever applied
+    // while elevated: the guard below still runs before any file is touched.
     let Some(plan) = state.last_plan.as_ref() else {
         return Err("Scan a folder first.".into());
     };
+    refuse_if_elevated(state)?;
     let requested = std::path::absolute(&body.folder).unwrap_or_else(|_| body.folder.clone());
     if safaai_core::safety::path_key(&requested) != safaai_core::safety::path_key(&plan.target_root)
     {

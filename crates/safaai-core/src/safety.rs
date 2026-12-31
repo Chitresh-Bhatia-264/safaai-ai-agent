@@ -159,15 +159,16 @@ pub fn is_protected_system_root(abs_path: &Path) -> bool {
         return true;
     }
 
-    // Never scan Safaai's own quarantine / vault storage.
-    if path.components().any(|c| {
-        let name = c.as_os_str().to_string_lossy().to_ascii_lowercase();
-        name == QUARANTINE_DIR_NAME || name == VAULT_DIR_NAME || name == CROSS_DRIVE_VAULT_NAME
+    let norm = normalize_lower(&path);
+
+    // Never scan Safaai's own quarantine / vault storage. Split the normalized string rather than
+    // `Path::components()` so Windows-style paths (`E:\.safaai_quarantine_vault`) are recognised on
+    // every platform, e.g. when a path arrives from a Windows journal or policy file.
+    if norm.split('/').any(|seg| {
+        seg == QUARANTINE_DIR_NAME || seg == VAULT_DIR_NAME || seg == CROSS_DRIVE_VAULT_NAME
     }) {
         return true;
     }
-
-    let norm = normalize_lower(&path);
 
     // Bare user home (e.g. `C:\Users\Alice`, `/home/alice`) plus per-user application data trees
     // (`AppData`, macOS `~/Library`), while still allowing `~/Downloads`, `~/Desktop`, ...
