@@ -138,6 +138,14 @@ jobs:
       attestations: write # store attestations on GitHub
 
     steps:
+      # Provenance is a release requirement, not a best effort: the docs and release notes tell
+      # buyers to run `gh attestation verify`, so a release that cannot be attested must not ship.
+      - name: Require a repository that supports build attestations
+        if: github.event.repository.private
+        run: |
+          echo "::error title=Build attestations unavailable::GitHub only stores build-provenance attestations for public repositories (or private repositories on GitHub Enterprise Cloud). Make this repository public, then re-run this workflow, so every release stays verifiable with 'gh attestation verify'."
+          exit 1
+
       - name: Download all platform binaries & SBOM
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -152,10 +160,23 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Attest build provenance (SLSA)
-        continue-on-error: true
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: "dist/*"
+
+      # Run the exact command customers are told to run, against every published file, before the
+      # release exists. If GitHub cannot verify it, nothing is published.
+      - name: Verify provenance exactly as a customer would
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for f in *; do
+            echo "::group::gh attestation verify $f"
+            gh attestation verify "$f" --repo "${{ github.repository }}"
+            echo "::endgroup::"
+          done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -163,6 +184,9 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "Safaai ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
+          # Re-running for an existing tag replaces its assets with the newly built, attested ones.
+          overwrite_files: true
+          fail_on_unmatched_files: true
           body: |
             ### Download (no Rust required)
             - **Windows (x64)**: `safaai.exe` (or `safaai-windows-x86_64.zip`). Run it from CMD / Windows Terminal.
