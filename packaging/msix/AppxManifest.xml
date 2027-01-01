@@ -49,9 +49,11 @@
       </Extensions>
     </Application>
 
-    <!-- Start menu tile: opens the local browser dashboard (`safaai ui`). -->
+    <!-- Start menu tile: opens the local browser dashboard (`safaai ui`). safaai.exe is a console-subsystem
+         binary, so Windows gives it a console window for the server's link; desktop4:Subsystem is only
+         valid on an application that also declares an execution alias. -->
     <Application Id="SafaaiDashboard" Executable="safaai.exe" EntryPoint="Windows.FullTrustApplication"
-                 uap10:Parameters="ui" desktop4:Subsystem="console">
+                 uap10:Parameters="ui">
       <uap:VisualElements DisplayName="Safaai Dashboard" Description="Open the Safaai dashboard in your browser"
                           Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
                           BackgroundColor="transparent">
