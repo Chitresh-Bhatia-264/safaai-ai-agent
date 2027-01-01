@@ -1,21 +1,67 @@
-MIT License
+SAFAAI END-USER LICENSE AGREEMENT (EULA)
 
-Copyright (c) 2026 Safaai Contributors
+Copyright (c) 2026-2027 Chitresh Bhatia. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+IMPORTANT: This is a draft agreement. Have it reviewed by a qualified lawyer before relying on it in
+commercial agreements.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+By installing, copying or using Safaai (the "Software"), you ("Licensee") agree to this Agreement. If you
+do not agree, do not install or use the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1. LICENSE GRANT
+   Subject to this Agreement, the copyright holder ("Licensor") grants Licensee a free-of-charge,
+   non-exclusive, non-transferable, revocable license to:
+   (a) install and use the Software, in the compiled form distributed by the Licensor, for personal use
+       or for the internal business purposes of Licensee's organization; and
+   (b) deploy unmodified copies of the Software to devices owned or managed by Licensee's organization
+       (for example through Microsoft Intune, SCCM, winget or similar tools).
+
+2. RESTRICTIONS
+   Except as expressly permitted above or by applicable law that cannot be excluded by contract,
+   Licensee shall not:
+   (a) copy, modify, translate or create derivative works of the Software;
+   (b) reverse engineer, decompile or disassemble the Software, or attempt to derive its source code,
+       algorithms or data formats;
+   (c) sell, rent, lease, sublicense, publish or otherwise distribute the Software to third parties,
+       or offer it as a hosted or managed service;
+   (d) remove or alter any copyright, trademark or proprietary notices; or
+   (e) use the Software or any information obtained from it to build a competing product.
+
+3. OWNERSHIP
+   The Software, including its source code, design, algorithms (including the Cleanup Receipt format and
+   the policy engine) and documentation, is licensed, not sold. The Licensor retains all right, title
+   and interest in it. "Safaai" and its logo are trademarks of the Licensor.
+
+4. THIRD-PARTY COMPONENTS
+   The Software includes open-source components licensed under their own terms (for example MIT and
+   Apache-2.0). Those terms, listed in THIRD_PARTY_LICENSES.html distributed with the Software, govern
+   those components and take precedence over this Agreement for them.
+
+5. PRIVACY
+   The Software runs locally and does not transmit Licensee's files, file names or usage data to the
+   Licensor or any third party.
+
+6. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+   LIMITED TO MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT AND ANY WARRANTY THAT
+   THE SOFTWARE WILL NOT LOSE OR ALTER DATA. LICENSEE IS RESPONSIBLE FOR MAINTAINING BACKUPS.
+
+7. LIMITATION OF LIABILITY
+   TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE LICENSOR SHALL NOT BE LIABLE FOR ANY INDIRECT,
+   INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR FOR LOSS OF DATA, PROFITS OR BUSINESS,
+   ARISING FROM THE USE OF OR INABILITY TO USE THE SOFTWARE. THE LICENSOR'S TOTAL LIABILITY SHALL NOT
+   EXCEED THE AMOUNT LICENSEE PAID FOR THE SOFTWARE (ZERO FOR THE FREE EDITION).
+
+8. TERMINATION
+   This license ends automatically if Licensee breaches it. On termination Licensee must stop using and
+   delete all copies of the Software. Sections 2-8 survive termination.
+
+9. COMMERCIAL AND ENTERPRISE TERMS
+   Organizations needing support, custom terms, indemnities or source escrow may contact the Licensor
+   for a separate written agreement, which prevails over this Agreement where they conflict.
+
+10. GOVERNING LAW
+    This Agreement is governed by the laws of India. [Lawyer to confirm jurisdiction and courts.]
+
+Versions of Safaai up to and including v0.4.1 were published under the MIT License. Copies of those
+versions obtained under MIT remain governed by MIT. This Agreement applies to all later versions.

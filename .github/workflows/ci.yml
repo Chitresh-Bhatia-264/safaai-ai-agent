@@ -71,3 +71,50 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check advisories licenses bans sources
+
+  notices:
+    name: License notices (cargo-about)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with:
+          tool: cargo-about
+
+      # Same command the release uses, so a dependency with an unaccepted license fails the PR, not the release.
+      - name: Generate THIRD_PARTY_LICENSES.html
+        run: |
+          cargo about generate --locked -c packaging/about.toml packaging/about.hbs -o THIRD_PARTY_LICENSES.html
+          test -s THIRD_PARTY_LICENSES.html
+          grep -c "<h3 id=" THIRD_PARTY_LICENSES.html
+
+  msix:
+    name: Microsoft Store package (validate)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Packs the real manifest and logos with a test identity and a stand-in executable, so a broken
+      # manifest is caught on every PR (the release job packs the real safaai.exe the same way).
+      - name: Pack MSIX with test identity
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item -Recurse packaging/msix/Assets stage/Assets
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" stage/safaai.exe
+          Copy-Item LICENSE stage/
+          (Get-Content packaging/msix/AppxManifest.xml -Raw).
+            Replace("__IDENTITY_NAME__", "SafaaiTest.Safaai").
+            Replace("__PUBLISHER__", "CN=SafaaiTest").
+            Replace("__PUBLISHER_DISPLAY_NAME__", "Safaai (CI)").
+            Replace("__VERSION__", "0.0.1.0") | Set-Content -Encoding utf8 stage/AppxManifest.xml
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          & $makeappx.FullName pack /d stage /p ci-test.msix /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }

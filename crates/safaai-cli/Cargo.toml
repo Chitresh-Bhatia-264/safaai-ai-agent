@@ -2,7 +2,7 @@
 name = "safaai-cli"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 # Not published to crates.io (internal workspace crates; also lets cargo-deny accept path deps).
 publish = false
 description = "Beautiful terminal CLI & interactive TUI for Safaai — safe local folder cleaner with BLAKE3 dedupe, smart grouping, and 1-click Undo"

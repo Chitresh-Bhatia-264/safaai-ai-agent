@@ -32,6 +32,10 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# Safaai itself is proprietary (see LICENSE); only third-party dependency licenses are checked.
+[licenses.private]
+ignore = true
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"

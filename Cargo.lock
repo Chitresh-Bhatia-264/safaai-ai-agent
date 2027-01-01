@@ -1006,7 +1006,7 @@ checksum = "a0b8895c1ea5a2cc23198273983716ed391a85079b6e38dc29fcbe4a9e4afe94"
 
 [[package]]
 name = "safaai-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "safaai-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "chrono",

@@ -1,8 +1,8 @@
-#  Safaai (`safaai` v0.4.1)
+#  Safaai (`safaai` v0.5.0)
 
 > **"Laptop ki safai — bina kuch khoye."** The disk cleaner that can **prove** it lost nothing: every cleanup comes with a sealed, verifiable **Cleanup Receipt**, a 30-day undo, and IT-enforceable **policy**. 100% local, pure Rust, with a browser dashboard (`safaai ui`), CLI and TUI.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-cyan.svg)](./LICENSE)
+[![License: Proprietary (free to use)](https://img.shields.io/badge/license-proprietary%20%C2%B7%20free%20to%20use-cyan.svg)](./LICENSE)
 [![Rust: 2021 Edition](https://img.shields.io/badge/rust-stable-orange.svg)](./Cargo.toml)
 [![Privacy: 100% Local](https://img.shields.io/badge/privacy-zero%20network%20calls-brightgreen.svg)](./DESIGN.md)
 
@@ -18,7 +18,7 @@ Most cleanup utilities solve only half the problem:
 | **CompactGUI** (Windows) | No | Yes (`WOF LZX`) | No | No | No |
 | **kondo / npkill** | No | Dev caches only | No | No | No |
 | **LlamaFS / Organizers** | No | **0 MB freed** | No | Cloud / LLM | Fragile |
-| **◆ Safaai (`v0.4.1`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
+| **◆ Safaai (`v0.5.0`)** | **3-Stage `BLAKE3`** | **Kernel `WOF LZX` + Verified `.zip`** | **Yes** | **Bounded Local `PDF`/`DOCX`/`TXT` Peek** | **Out-of-Band `SQLite WAL` + LIFO Rollback** |
 
 See [DESIGN.md](./DESIGN.md) for the full systems architecture, threat model, and kernel/filesystem trade-offs.
 
@@ -120,7 +120,7 @@ Reproduce on any folder on your own machine with `safaai bench "<folder>" --iter
 
 Grab **`safaai.exe`** (Windows x64), **`safaai-macos-arm64.tar.gz`**, or **`safaai-linux-x86_64.tar.gz`** directly from [**GitHub Releases**](https://github.com/Chitresh-Bhatia-264/safaai-ai-agent/releases/latest):
 
-1. Download **`safaai.exe`** (checksums in `SHA256SUMS.txt`; verify provenance with `gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent`).
+1. Download **`safaai.exe`** (checksums in `SHA256SUMS.txt`; verify the Sigstore signature with `cosign verify-blob` as shown in [SECURITY.md](./SECURITY.md#verifying-releases)).
 2. Run `safaai.exe` in Windows CMD / Terminal -> press **`1`** to preview/clean or **`3`** to benchmark any folder.
    *(Note: Because open-source binaries are not EV code-signed, Windows SmartScreen may show a first-run notice — click **More info -> Run anyway**.)*
 
@@ -189,9 +189,10 @@ safaai bench .\demo-downloads --iterations 7 --markdown
 
 - [`SECURITY.md`](./SECURITY.md) — security model and private vulnerability reporting.
 - [`docs/ENTERPRISE.md`](./docs/ENTERPRISE.md) — verification, EDR allow-listing, privileges, data handling and recovery for IT teams.
+- [`docs/DISTRIBUTION.md`](./docs/DISTRIBUTION.md) — Microsoft Store, winget and release publishing.
 - [`CHANGELOG.md`](./CHANGELOG.md) — release notes.
 
-Every release ships SHA-256 checksums, a CycloneDX SBOM and GitHub build-provenance attestations; CI enforces `cargo-deny` (RustSec advisories, licenses, sources) and SHA-pinned actions.
+Every release ships SHA-256 checksums, Sigstore signatures for every file, a CycloneDX SBOM and open-source license notices; CI enforces `cargo-deny` (RustSec advisories, licenses, sources) and SHA-pinned actions.
 
 ---
 
@@ -205,4 +206,7 @@ cargo build --release --locked
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+Safaai is **proprietary software, free to use** for personal and internal business use under the
+[Safaai EULA](./LICENSE). Copying, modifying, reverse engineering or redistributing it is not permitted.
+Versions up to v0.4.1 were released under MIT and remain MIT for anyone who obtained them.
+Third-party open-source components keep their own licenses (`THIRD_PARTY_LICENSES.html` in every release).

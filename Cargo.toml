@@ -6,9 +6,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 authors = ["Chitresh Bhatia"]
 repository = "https://github.com/Chitresh-Bhatia-264/safaai-ai-agent"
 
