@@ -1,0 +1,94 @@
+name: Store Package
+
+# Builds the Microsoft Store .msix from an EXISTING release's signed safaai.exe plus the current manifest,
+# so a Store packaging fix never requires rebuilding or re-publishing the release binaries.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release whose safaai.exe to package (default: latest showcase release)"
+        required: false
+  push:
+    paths:
+      - "packaging/msix/**"
+      - ".github/workflows/store-package.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    name: Build Store .msix
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch the released, signed binary and verify its checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ vars.SHOWCASE_REPO || github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if (-not $env:TAG) { $env:TAG = gh release view -R $env:REPO --json tagName --jq .tagName }
+          "TAG=$env:TAG" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force -Path rel | Out-Null
+          gh release download $env:TAG -R $env:REPO -D rel -p safaai.exe -p THIRD_PARTY_LICENSES.html -p SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          $sums = @{}
+          Get-Content rel/SHA256SUMS.txt | ForEach-Object { $h, $n = $_ -split '\s+', 2; $sums[$n.Trim()] = $h }
+          foreach ($f in 'safaai.exe', 'THIRD_PARTY_LICENSES.html') {
+            $actual = (Get-FileHash "rel/$f" -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $sums[$f]) { throw "$f does not match the release checksum" }
+            Write-Host "$f verified ($actual) from $env:REPO $env:TAG"
+          }
+
+      - name: Pack MSIX
+        shell: pwsh
+        env:
+          ID_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          if (-not ($env:ID_NAME -and $env:PUBLISHER -and $env:PUBLISHER_NAME)) {
+            throw "Set MSIX_IDENTITY_NAME, MSIX_PUBLISHER and MSIX_PUBLISHER_DISPLAY_NAME (Partner Center > Product identity)."
+          }
+          $ver = $env:TAG.TrimStart("v") -replace '-.*$', ''
+          $msixVersion = "$ver.0"
+          New-Item -ItemType Directory -Force -Path stage, out | Out-Null
+          Copy-Item -Recurse packaging/msix/Assets stage/Assets
+          Copy-Item rel/safaai.exe, rel/THIRD_PARTY_LICENSES.html, LICENSE stage/
+          (Get-Content packaging/msix/AppxManifest.xml -Raw).
+            Replace("__IDENTITY_NAME__", $env:ID_NAME).
+            Replace("__PUBLISHER__", $env:PUBLISHER).
+            Replace("__PUBLISHER_DISPLAY_NAME__", $env:PUBLISHER_NAME).
+            Replace("__VERSION__", $msixVersion) | Set-Content -Encoding utf8 stage/AppxManifest.xml
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          & $makeappx.FullName pack /d stage /p "out/Safaai_${msixVersion}_x64_store.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
+
+      # Store rules the package must satisfy (checked in the packed file, not the template).
+      - name: Check Store rules in the packed manifest
+        shell: pwsh
+        env:
+          ID: ${{ vars.MSIX_IDENTITY_NAME }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $pkg = Get-ChildItem out/*.msix | Select-Object -First 1
+          $zip = [IO.Compression.ZipFile]::OpenRead($pkg.FullName)
+          $entry = $zip.Entries | Where-Object FullName -eq 'AppxManifest.xml'
+          $m = (New-Object IO.StreamReader($entry.Open())).ReadToEnd(); $zip.Dispose()
+          if ($m -match 'AppListEntry="none"') { throw 'Headless app: AppListEntry="none" is rejected by the Store without HeadlessAppBypass.' }
+          if ($m -match '__[A-Z_]+__') { throw 'Unfilled manifest token.' }
+          if ($m -notmatch [regex]::Escape($env:ID)) { throw 'Identity name missing.' }
+          Write-Host "OK: $($pkg.Name)"
+          ([xml]$m).Package.Applications.Application | ForEach-Object { Write-Host " app $($_.Id): $($_.VisualElements.DisplayName)" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: store-package
+          path: out/*.msix
+          if-no-files-found: error
