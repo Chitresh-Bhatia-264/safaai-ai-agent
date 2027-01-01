@@ -1,0 +1,21 @@
+# cargo-about: generates THIRD_PARTY_LICENSES.html (license texts of every bundled open-source crate).
+# Kept in sync with the license allow-list in deny.toml.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "BSL-1.0",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Safaai's own crates are proprietary (LICENSE); only third-party notices belong in this file.
+private = { ignore = true }

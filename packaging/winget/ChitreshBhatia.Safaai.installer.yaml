@@ -1,0 +1,15 @@
+# winget installer manifest (template). Fill __VERSION__, __SHOWCASE_REPO__ and __ZIP_SHA256__
+# (from SHA256SUMS.txt of the release), or let `wingetcreate update` do it. See docs/DISTRIBUTION.md.
+PackageIdentifier: ChitreshBhatia.Safaai
+PackageVersion: __VERSION__
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: safaai.exe
+    PortableCommandAlias: safaai
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/__SHOWCASE_REPO__/releases/download/v__VERSION__/safaai-windows-x86_64.zip
+    InstallerSha256: __ZIP_SHA256__
+ManifestType: installer
+ManifestVersion: 1.6.0

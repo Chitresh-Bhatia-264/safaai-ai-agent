@@ -17,16 +17,16 @@ fleets. For vulnerability reporting and the security model, see [`SECURITY.md`](
 ## 2. Install & verify
 
 1. Download the release assets and `SHA256SUMS.txt` from GitHub Releases.
-2. Verify integrity and provenance before distributing internally (v0.4.1 and later):
+2. Verify integrity and provenance before distributing internally (v0.5.0 and later):
    ```bash
    sha256sum -c SHA256SUMS.txt --ignore-missing
-   gh attestation verify safaai.exe --repo Chitresh-Bhatia-264/safaai-ai-agent
+   cosign verify-blob safaai.exe --bundle safaai.exe.sigstore.json \
+     --certificate-identity-regexp "^https://github.com/Chitresh-Bhatia-264/safaai-ai-agent/\.github/workflows/release\.yml@" \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
    ```
-   The attestation (SLSA v1, signed via Sigstore) proves the file was built by this repository's
-   release workflow from the tagged commit. Releases are only published after the workflow has run
-   this same `gh attestation verify` against every file, so a release without valid provenance cannot
-   ship. For offline or air-gapped pipelines, fetch the bundle once with `gh attestation download` and
-   verify with `gh attestation verify --bundle`.
+   Each file's Sigstore bundle proves it was built and signed by Safaai's official release workflow
+   (logged in the public Rekor transparency log). Releases are only published after the workflow has run
+   this same check against every file. Bundles verify offline once downloaded.
 3. Import the CycloneDX SBOM (`*.cdx.json`) into your software-composition tooling (e.g. Dependency-Track).
 4. Distribute the single binary with your usual tooling (Intune, SCCM, Jamf, Ansible). No installer, no
    services, no registry keys, no drivers.

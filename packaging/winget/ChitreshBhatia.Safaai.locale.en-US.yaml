@@ -1,0 +1,21 @@
+PackageIdentifier: ChitreshBhatia.Safaai
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: Chitresh Bhatia
+PackageName: Safaai
+License: Proprietary (free to use)
+LicenseUrl: https://github.com/__SHOWCASE_REPO__/blob/main/LICENSE
+ShortDescription: Safe disk cleanup that proves it lost nothing.
+Description: >-
+  Safaai finds duplicates, already-extracted zips, old installer versions and rebuildable build caches,
+  shows every change before it happens, and seals each cleanup into a verifiable Cleanup Receipt with a
+  30-day undo. IT teams can enforce a machine-wide policy. 100% local, no telemetry.
+Tags:
+  - disk-cleanup
+  - duplicates
+  - storage
+  - privacy
+  - enterprise
+PackageUrl: https://github.com/__SHOWCASE_REPO__
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

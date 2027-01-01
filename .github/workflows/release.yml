@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)publish, e.g. v0.4.0"
+        description: "Existing release tag to (re)publish, e.g. v0.5.0"
         required: true
 
 env:
@@ -15,13 +15,39 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
-# Least privilege by default; only the publish job may write.
+# Least privilege by default; only the publish job may write or mint signing identities.
 permissions:
   contents: read
 
 jobs:
+  notices:
+    name: Third-party license notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with:
+          tool: cargo-about
+
+      # Open-source licenses (MIT, Apache-2.0, ...) require their notices to ship with the binaries,
+      # even though Safaai itself is proprietary.
+      - name: Generate THIRD_PARTY_LICENSES.html
+        run: cargo about generate --locked -c packaging/about.toml packaging/about.hbs -o THIRD_PARTY_LICENSES.html
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: notices
+          path: THIRD_PARTY_LICENSES.html
+          if-no-files-found: error
+
   build:
     name: Build (${{ matrix.target_label }})
+    needs: notices
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,6 +85,7 @@ jobs:
 
       # Optional Authenticode signing. Add the repository secrets WINDOWS_SIGNING_CERT_BASE64 (base64 .pfx)
       # and WINDOWS_SIGNING_CERT_PASSWORD to enable it; without them this step is skipped.
+      # (Microsoft Store packages are signed by Microsoft and do not need this.)
       - name: Sign safaai.exe (Authenticode)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -74,7 +101,14 @@ jobs:
           & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD `
             /tr http://timestamp.digicert.com /td SHA256 target/release/safaai.exe
           if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          & $signtool.FullName verify /pa target/release/safaai.exe
+          if ($LASTEXITCODE -ne 0) { throw "signature did not verify" }
           Remove-Item $pfx -Force
+
+      - name: Fetch license notices
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: notices
 
       - name: Package release assets (Windows)
         if: runner.os == 'Windows'
@@ -82,16 +116,16 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/safaai.exe dist/safaai.exe
-          Compress-Archive -Path target/release/safaai.exe, README.md, LICENSE, SECURITY.md -DestinationPath "dist/${{ matrix.archive_name }}" -Force
+          Compress-Archive -Path target/release/safaai.exe, README.md, LICENSE, SECURITY.md, THIRD_PARTY_LICENSES.html -DestinationPath "dist/${{ matrix.archive_name }}" -Force
 
       - name: Package release assets (Linux & macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist stage
-          cp target/release/safaai README.md LICENSE SECURITY.md stage/
+          cp target/release/safaai README.md LICENSE SECURITY.md THIRD_PARTY_LICENSES.html stage/
           chmod +x stage/safaai
-          tar -C stage -czf "dist/${{ matrix.archive_name }}" safaai README.md LICENSE SECURITY.md
+          tar -C stage -czf "dist/${{ matrix.archive_name }}" safaai README.md LICENSE SECURITY.md THIRD_PARTY_LICENSES.html
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -128,28 +162,96 @@ jobs:
           path: sbom/*
           if-no-files-found: error
 
+  # Microsoft Store package. Always packed (so every release validates the manifest); the Store-ready
+  # build uses the Partner Center identity from repository variables MSIX_IDENTITY_NAME, MSIX_PUBLISHER
+  # and MSIX_PUBLISHER_DISPLAY_NAME. Upload the resulting .msix in Partner Center; Microsoft signs it.
+  msix:
+    name: Microsoft Store package (MSIX)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: assets-windows-x86_64
+          path: win
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: notices
+          path: win
+
+      - name: Pack MSIX
+        shell: pwsh
+        env:
+          ID_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $storeReady = [bool]($env:ID_NAME -and $env:PUBLISHER -and $env:PUBLISHER_NAME)
+          if (-not $storeReady) {
+            Write-Host "::notice title=MSIX test identity::Partner Center identity not configured; packing with a test identity to validate the package."
+            $env:ID_NAME = "SafaaiTest.Safaai"; $env:PUBLISHER = "CN=SafaaiTest"; $env:PUBLISHER_NAME = "Safaai (test build)"
+          }
+          $ver = "${{ env.RELEASE_TAG }}".TrimStart("v") -replace '-.*$', ''
+          $msixVersion = "$ver.0"
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item -Recurse packaging/msix/Assets stage/Assets
+          Copy-Item win/safaai.exe, LICENSE, win/THIRD_PARTY_LICENSES.html stage/
+          (Get-Content packaging/msix/AppxManifest.xml -Raw).
+            Replace("__IDENTITY_NAME__", $env:ID_NAME).
+            Replace("__PUBLISHER__", $env:PUBLISHER).
+            Replace("__PUBLISHER_DISPLAY_NAME__", $env:PUBLISHER_NAME).
+            Replace("__VERSION__", $msixVersion) | Set-Content -Encoding utf8 stage/AppxManifest.xml
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          $suffix = if ($storeReady) { "store" } else { "test" }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          & $makeappx.FullName pack /d stage /p "out/Safaai_${msixVersion}_x64_${suffix}.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
+          Get-ChildItem out
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: store-package
+          path: out/*.msix
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [build, sbom]
+    needs: [build, sbom, notices]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # create the release
-      id-token: write # sign build-provenance attestations (Sigstore)
-      attestations: write # store attestations on GitHub
+      contents: write # create the release (in this repository when no showcase repo is configured)
+      id-token: write # mint the short-lived Sigstore signing identity for this workflow
+      attestations: write # GitHub build attestations (only used while this repository is public)
+
+    env:
+      # Optional public "showcase" repository (binaries + docs only) that receives the release while
+      # this source repository stays private. Set variable SHOWCASE_REPO=owner/name and secret
+      # SHOWCASE_TOKEN (fine-grained token with Contents: read & write on that repository only).
+      SHOWCASE_REPO: ${{ vars.SHOWCASE_REPO }}
+      HAS_SHOWCASE_TOKEN: ${{ secrets.SHOWCASE_TOKEN != '' }}
 
     steps:
-      # Provenance is a release requirement, not a best effort: the docs and release notes tell
-      # buyers to run `gh attestation verify`, so a release that cannot be attested must not ship.
-      - name: Require a repository that supports build attestations
-        if: github.event.repository.private
+      - name: Check release destination
+        shell: bash
         run: |
-          echo "::error title=Build attestations unavailable::GitHub only stores build-provenance attestations for public repositories (or private repositories on GitHub Enterprise Cloud). Make this repository public, then re-run this workflow, so every release stays verifiable with 'gh attestation verify'."
-          exit 1
+          if [ -n "$SHOWCASE_REPO" ] && [ "$HAS_SHOWCASE_TOKEN" != "true" ]; then
+            echo "::error title=Missing SHOWCASE_TOKEN::SHOWCASE_REPO is set to $SHOWCASE_REPO but the SHOWCASE_TOKEN secret is missing."
+            exit 1
+          fi
+          echo "Publishing to: ${SHOWCASE_REPO:-${{ github.repository }}}"
 
-      - name: Download all platform binaries & SBOM
+      - name: Download binaries, SBOM and notices
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
+          pattern: "{assets-*,sbom,notices}"
           merge-multiple: true
 
       - name: Generate SHA-256 checksums
@@ -159,44 +261,65 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Attest build provenance (SLSA)
+      # Provenance that works whether the source is public or private: every file is signed with a
+      # short-lived Sigstore certificate bound to this exact workflow, logged in the public Rekor
+      # transparency log (which records the repository and workflow identity, never the code).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign every file (Sigstore keyless)
+        shell: bash
+        run: |
+          cd dist
+          for f in *; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" > /dev/null
+          done
+          ls -1
+
+      # Verify exactly as customers are told to, before anything is published.
+      - name: Verify signatures exactly as a customer would
+        shell: bash
+        run: |
+          cd dist
+          for f in $(ls | grep -v '\.sigstore\.json$'); do
+            cosign verify-blob "$f" --bundle "$f.sigstore.json" \
+              --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          done
+
+      # Extra, GitHub-native provenance while this repository is public (GitHub does not store
+      # attestations for user-owned private repositories).
+      - name: Attest build provenance (public repository only)
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: "dist/*"
 
-      # Run the exact command customers are told to run, against every published file, before the
-      # release exists. If GitHub cannot verify it, nothing is published.
-      - name: Verify provenance exactly as a customer would
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd dist
-          for f in *; do
-            echo "::group::gh attestation verify $f"
-            gh attestation verify "$f" --repo "${{ github.repository }}"
-            echo "::endgroup::"
-          done
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          repository: ${{ vars.SHOWCASE_REPO || github.repository }}
+          token: ${{ secrets.SHOWCASE_TOKEN || github.token }}
           tag_name: ${{ env.RELEASE_TAG }}
           name: "Safaai ${{ env.RELEASE_TAG }}"
-          generate_release_notes: true
-          # Re-running for an existing tag replaces its assets with the newly built, attested ones.
+          # Re-running for an existing tag replaces its assets with the newly built, signed ones.
           overwrite_files: true
           fail_on_unmatched_files: true
           body: |
-            ### Download (no Rust required)
+            ### Download (free to use — see LICENSE)
             - **Windows (x64)**: `safaai.exe` (or `safaai-windows-x86_64.zip`). Run it from CMD / Windows Terminal.
             - **macOS (Apple Silicon)**: `tar -xzf safaai-macos-arm64.tar.gz && ./safaai`
             - **Linux (x86_64)**: `tar -xzf safaai-linux-x86_64.tar.gz && ./safaai`
 
             ### Verify what you downloaded
-            - Checksums: `SHA256SUMS.txt`
-            - Build provenance: `gh attestation verify <file> --repo ${{ github.repository }}`
-            - Software Bill of Materials (CycloneDX): `*.cdx.json`
+            Every file has a Sigstore signature bundle (`<file>.sigstore.json`) proving it was built by Safaai's
+            official release workflow. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+            ```
+            cosign verify-blob safaai.exe --bundle safaai.exe.sigstore.json \
+              --certificate-identity-regexp "^https://github.com/${{ github.repository }}/\.github/workflows/release\.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+            ```
+            Checksums: `SHA256SUMS.txt` · SBOM: `*.cdx.json` · Open-source notices: `THIRD_PARTY_LICENSES.html`
 
             See `SECURITY.md` and `docs/ENTERPRISE.md` for deployment guidance.
           files: dist/*

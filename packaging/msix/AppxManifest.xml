@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Safaai MSIX manifest for the Microsoft Store.
+  The release workflow fills the __TOKENS__ from repository variables (Partner Center > Product identity):
+    MSIX_IDENTITY_NAME            e.g. 12345ChitreshBhatia.Safaai
+    MSIX_PUBLISHER                e.g. CN=1A2B3C4D-....
+    MSIX_PUBLISHER_DISPLAY_NAME   e.g. Chitresh Bhatia
+  The Store signs the package with Microsoft's certificate, so users and SmartScreen see a trusted app.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 uap10 desktop4 rescap">
+
+  <Identity Name="__IDENTITY_NAME__" Publisher="__PUBLISHER__" Version="__VERSION__" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Safaai</DisplayName>
+    <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Safe disk cleanup that proves it lost nothing: sealed Cleanup Receipts, 30-day undo and IT policy. 100% local.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <!-- Terminal command: `safaai` (via app execution alias), console subsystem. -->
+    <Application Id="Safaai" Executable="safaai.exe" EntryPoint="Windows.FullTrustApplication"
+                 desktop4:Subsystem="console" desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements DisplayName="Safaai" Description="Safaai command line"
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
+                          BackgroundColor="transparent" AppListEntry="none" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="safaai.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="safaai.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+
+    <!-- Start menu tile: opens the local browser dashboard (`safaai ui`). -->
+    <Application Id="SafaaiDashboard" Executable="safaai.exe" EntryPoint="Windows.FullTrustApplication"
+                 uap10:Parameters="ui" desktop4:Subsystem="console">
+      <uap:VisualElements DisplayName="Safaai Dashboard" Description="Open the Safaai dashboard in your browser"
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
+                          BackgroundColor="transparent">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Required for a desktop (Win32) app: Safaai reads and moves files in folders the user chooses. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
