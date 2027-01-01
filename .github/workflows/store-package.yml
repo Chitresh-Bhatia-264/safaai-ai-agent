@@ -81,9 +81,11 @@ jobs:
           $zip = [IO.Compression.ZipFile]::OpenRead($pkg.FullName)
           $entry = $zip.Entries | Where-Object FullName -eq 'AppxManifest.xml'
           $m = (New-Object IO.StreamReader($entry.Open())).ReadToEnd(); $zip.Dispose()
-          if ($m -match 'AppListEntry="none"') { throw 'Headless app: AppListEntry="none" is rejected by the Store without HeadlessAppBypass.' }
-          if ($m -match '__[A-Z_]+__') { throw 'Unfilled manifest token.' }
-          if ($m -notmatch [regex]::Escape($env:ID)) { throw 'Identity name missing.' }
+          # Check the markup only (comments may mention these strings), case-sensitively.
+          $body = [regex]::Replace($m, '<!--.*?-->', '', 'Singleline')
+          if ($body -cmatch 'AppListEntry="none"') { throw 'Headless app: AppListEntry="none" is rejected by the Store without HeadlessAppBypass.' }
+          if ($body -cmatch '__[A-Z_]+__') { throw 'Unfilled manifest token.' }
+          if ($body -cnotmatch [regex]::Escape("Name=`"$env:ID`"")) { throw 'Identity name missing.' }
           Write-Host "OK: $($pkg.Name)"
           ([xml]$m).Package.Applications.Application | ForEach-Object { Write-Host " app $($_.Id): $($_.VisualElements.DisplayName)" }
 
